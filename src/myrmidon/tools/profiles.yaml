@@ -75,7 +75,7 @@ operator:
   - stage_prepare
   - stage_run
 
-# The lead's tools in each phase of a workflow (server/agent/workflow.py), within the
+# The lead's tools in each phase of a workflow (orchestration/conductor.py), within the
 # configured profile; a tool of another phase is answered with the phases that offer it.
 # The setup builds the study up to its proposal and books nothing.
 lead_setup:

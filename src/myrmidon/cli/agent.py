@@ -169,9 +169,10 @@ def agent_critic(
     """
     from typing import get_args
 
+    from myrmidon.orchestration.conductor import Checkpoint
     from myrmidon.server.agent.loop import StopReason
     from myrmidon.server.agent.session import run_transcripts
-    from myrmidon.server.agent.workflow import Checkpoint, run_critic
+    from myrmidon.server.agent.workflow import run_critic
 
     if checkpoint not in get_args(Checkpoint):
         typer.echo(f"error: --checkpoint is one of {', '.join(get_args(Checkpoint))}")

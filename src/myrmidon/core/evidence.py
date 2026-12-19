@@ -183,9 +183,11 @@ class StagePreparation(Result):
                                                                "mandate_digest"))
     # The mapped structure supplied to the compiler can differ from the protocol's.
     atom_manifest: str = Field(default="", exclude_if=lambda v: not v)
+    processed_parameters: ArtifactRef | None = None
 
     def shown(self) -> dict:
-        return {"preparation": self.model_dump(exclude={"result_type", "atom_manifest"})}
+        return {"preparation": self.model_dump(
+            exclude={"result_type", "atom_manifest", "processed_parameters"})}
 
 
 class PreparedForm(Result):

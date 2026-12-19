@@ -34,7 +34,7 @@ import shutil
 import sys
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
@@ -822,6 +822,9 @@ def _script_policy(ctx: ToolContext, params, cwd: Path, stage: Path, token: str)
     for w in write:
         w.mkdir(parents=True, exist_ok=True)
     session = allowlist(SessionPolicy.of(ctx))
+    if ctx.tool_scope is not None:
+        # Keep every seal, including those on aliases of files in other studies.
+        session = replace(session, read=(ws.root,), write=(ws.workspace_dir,))
     allow = SYSTEM | session | Allowlist(
         read=(*software_reads(ctx.engines), sdk_root()), write=(*write, Path("/dev/shm")))
     path = ws.state_dir / f"sandbox-{token}.json"

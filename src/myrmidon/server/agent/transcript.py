@@ -19,39 +19,15 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import UTC, datetime
 from pathlib import Path
 
+from myrmidon.orchestration.roles import Journal
 
-class Transcript:
+
+class Transcript(Journal):
     def __init__(self, directory: Path, episode_id: str | None = None):
-        directory.mkdir(parents=True, exist_ok=True)
         self.episode_id = episode_id or "ep-" + uuid.uuid4().hex[:8]
-        self.path = directory / f"{self.episode_id}.jsonl"
-        # sees each record as it is written (a terminal rendering the session)
-        self.listener = None
-
-    def emit(self, kind: str, **payload) -> None:
-        record = {
-            "ts": datetime.now(UTC).isoformat(timespec="seconds"),
-            "kind": kind,
-            **payload,
-        }
-        with self.path.open("a") as fh:
-            fh.write(json.dumps(record, default=str, sort_keys=True) + "\n")
-        if self.listener is not None:
-            self.listener(record)
-
-    def events(self) -> list[dict]:
-        if not self.path.exists():
-            return []
-        out = []
-        with self.path.open() as fh:
-            for line in fh:
-                line = line.strip()
-                if line:
-                    out.append(json.loads(line))
-        return out
+        super().__init__(directory / f"{self.episode_id}.jsonl")
 
 
 #: the transcript format (docs/FORMATS.md), stated by the `trace` event that opens every
@@ -145,3 +121,34 @@ def restored_history(events: list[dict]) -> list[dict]:
                    "before repeating this action."})
     return [*history, assistant, *({"role": "tool", "tool_call_id": c["id"],
                                     "content": answers.get(c["id"], missing)} for c in calls)]
+
+
+def tool_activity(events: list[dict]) -> list[dict]:
+    """(the tool calls among ``events``, how each ended by its turn and call id: its result,
+    or the call itself where it was refused before it ran)."""
+    calls, ended = [], {}
+    for e in events:
+        if e.get("kind") == "tool_call":
+            calls.append(e)
+            if e.get("result_text"):  # refused before it ran
+                ended[e.get("turn"), e.get("tool_call_id")] = e
+        elif e.get("kind") == "tool_result":
+            ended[e.get("turn"), e.get("tool_call_id")] = e
+    activity = []
+    for call in calls:
+        end = ended.get((call.get("turn"), call.get("tool_call_id")))
+        obs = (end or {}).get("obs") or {}
+        if end is None:
+            outcome = "no result recorded"
+        elif "ok" in end:
+            summary = (obs.get("summary") or "").strip()
+            outcome = ("ok" if end["ok"] else "failed") + (f": {summary}" if summary else "")
+        else:
+            try:
+                outcome = "refused: " + json.loads(end["result_text"]).get("summary", "")
+            except (ValueError, AttributeError):
+                outcome = "refused"
+        activity.append(dict(tool=call.get("tool"), args=call.get("args"), outcome=outcome,
+                             files=[a["path"] for a in obs.get("artifacts", [])
+                                    if a.get("role") in ("output", "figure", "data")]))
+    return activity

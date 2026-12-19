@@ -45,6 +45,8 @@ def image_capable(endpoint=None) -> bool:
     ``Endpoint``) read images: what the endpoint's entry states (``vision``); with none,
     the provider's own server, whose models do. A session whose model does not is shown
     no image (``AgentLoop.images``), and what it reviews it has not seen."""
+    if endpoint == DIRECT_PROVIDER:
+        return True
     if isinstance(endpoint, str):
         from myrmidon.server.endpoints import get_endpoint
 

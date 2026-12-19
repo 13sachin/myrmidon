@@ -333,3 +333,15 @@ def test_run_mock_simulates_every_booked_run_on_the_engines_this_machine_has(mon
     (ctx,) = seen
     assert (out.exit_code, ctx.backend.name, ctx.workspace.root, os.environ["PATH"]) == (
         0, "simulated", ws.root, path)
+
+
+def test_final_turn_critic_exit(monkeypatch, tmp_path):
+    from tests.unit.server.agent.test_loop import FakeMessage
+
+    from myrmidon.core.workspace import Workspace
+
+    ws = Workspace.create(tmp_path / "studies" / "s1", "s1")
+    out = _scripted_run(monkeypatch, tmp_path, [
+        "--study", str(ws.root), "--checkpoint", "post_analysis", "--max-turns", "1"],
+        FakeMessage(content=APPROVES), command=("critic",))
+    assert out.exit_code == 0, out.output

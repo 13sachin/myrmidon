@@ -815,7 +815,7 @@ def test_a_knowledge_read_repeated_in_a_session_is_answered_by_reference(ctx, tm
     ("", "The lead's reply was empty.", None),
 ])
 def test_a_reply_to_a_watch_event_is_recorded_in_any_form(answer, reason, notes):
-    from myrmidon.server.agent.loop import watch_reply
+    from myrmidon.orchestration.roles import watch_reply
 
     decision = watch_reply(answer, ["a", "b"])
     assert decision == {"action": "wait", "reason": reason, "observations": ["a", "b"],

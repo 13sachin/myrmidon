@@ -297,7 +297,7 @@ def test_a_terminal_replacement_holds_the_walk_until_receipt_collection(
     from datetime import timedelta
 
     from myrmidon.execution import jobs
-    from myrmidon.server.agent.workflow import wait_on
+    from myrmidon.orchestration.conductor import wait_on
 
     ctx = two_stages
     running = pipeline.advance(ctx)

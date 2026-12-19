@@ -18,14 +18,11 @@ PydanticAI's OpenAI-compatible provider; without one, the model string is Pydant
 
 from __future__ import annotations
 
-import hashlib
 from types import SimpleNamespace
 
 from pydantic import BaseModel
 
-from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
-from myrmidon.core.tool import Refused
-from myrmidon.core.validation import Precondition
+from myrmidon.orchestration.prompts import read_attachment
 
 #: how long one model request may take before it is abandoned; without it a hung request
 #: holds a session for the OpenAI client's own default (ten minutes, then retries).
@@ -40,56 +37,6 @@ _FINISH = {"tool_call": "tool_calls"}
 #: sampling keys PydanticAI's ModelSettings takes; anything else is refused, not dropped
 _SETTINGS = {"max_tokens", "temperature", "top_p", "seed", "timeout", "presence_penalty",
              "frequency_penalty", "stop_sequences", "parallel_tool_calls"}
-
-#: the image media types a request carries, each with the bytes a file of it starts with: a
-#: raster image a model's server reads as pixels. A vector drawing is text to it, so none is
-#: sent as an image
-IMAGE_SIGNATURES = {"image/png": b"\x89PNG\r\n\x1a\n"}
-#: the largest image one request carries, in bytes
-MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
-
-
-def read_attachment(ctx, part: dict) -> bytes:
-    """The content of the image ``part`` refers to (``transcript.image_part``), when the
-    session may read the file, it is an image of the stated type within the size a request
-    carries, and its content is the one the part's digest names; else a refusal with the
-    reason as its finding's id."""
-    path, media_type = part["path"], part["media_type"]
-
-    def refuse(code: str, message: str, suggestion: str):
-        return Refused([Precondition(id=code, message=f"{path}: {message}",
-                                     suggestion=suggestion)])
-
-    signature = IMAGE_SIGNATURES.get(media_type)
-    if signature is None:
-        raise refuse("ATTACHMENT_TYPE_UNSUPPORTED",
-                     f"an image of type {media_type} is not shown to a model "
-                     f"({', '.join(IMAGE_SIGNATURES)} is)", "attach the figure's PNG")
-    if ctx.workspace is None:
-        raise refuse("FILE_NOT_FOUND", "no study is open to hold the image",
-                     "open the study the figure belongs to")
-    policy = SessionPolicy.of(ctx)
-    target = authorize(policy, ctx.workspace.root / path, "read", named=path)
-    if not target.is_file():
-        raise refuse("FILE_NOT_FOUND", "the study holds no such file",
-                     "attach a figure the study's report lists")
-    require_unsealed(policy, target)
-    size = target.stat().st_size
-    if size > MAX_ATTACHMENT_BYTES:
-        raise refuse("ATTACHMENT_TOO_LARGE",
-                     f"{size} bytes, over the {MAX_ATTACHMENT_BYTES} one request carries",
-                     "save the figure at a lower resolution")
-    data = target.read_bytes()
-    if not data.startswith(signature):
-        raise refuse("ATTACHMENT_TYPE_UNSUPPORTED",
-                     f"the file's content is not {media_type}", "attach the figure's PNG")
-    found = hashlib.sha256(data).hexdigest()
-    if found != part["sha256"]:
-        raise refuse("ATTACHMENT_DIGEST_MISMATCH",
-                     f"its content ({found[:12]}) is not the one attached "
-                     f"({str(part['sha256'])[:12]})",
-                     "attach the figure as the study holds it")
-    return data
 
 
 class _Function(BaseModel):

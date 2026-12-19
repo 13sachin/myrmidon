@@ -4,14 +4,19 @@ from pathlib import Path
 
 import pytest
 
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.evidence import StagePreparation
+from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.discovery import EngineInfo
+from myrmidon.engines.gromacs.mdp import parse_mdp
 from myrmidon.engines.gromacs.run import (
     compiled_facts,
     gmx_error,
     grompp,
     grompp_errors,
     grompp_warnings,
+    parameter_comparison,
     tpr_facts,
     write_sidecar,
 )
@@ -614,3 +619,67 @@ def test_gpu_offload_and_threads_follow_the_allocation(
     assert argv[argv.index("-ntomp"):] == [
         "-ntomp", "3", "-nb", "gpu", "-pme", pme, "-bonded", "gpu", "-update", "auto", *extra]
     assert ("-cpi" in job.spec.argv, job.spec.env["OMP_NUM_THREADS"]) == (continuing, "3")
+
+
+def _compare_parameters(ws_ctx, requested, processed):
+    ws = ws_ctx.workspace
+    stage = ws.stage("nvt")
+    mdp, mdout = stage / "nvt.mdp", stage / "mdout.mdp"
+    mdp.write_text(requested)
+    mdout.write_text(processed)
+    event = ProvenanceEvent(
+        tool="stage_prepare", inputs=[ArtifactRef.from_path(mdp, "mdp", root=ws.root)],
+        result=StagePreparation(stage="nvt", protocol_digest="",
+                                processed_parameters=ArtifactRef.from_path(
+                                    mdout, "processed_parameters", root=ws.root)))
+    return parameter_comparison(ws_ctx, event)
+
+
+def test_processed_nvt_parameters_compare_by_value(ws_ctx):
+    captured = (GMX / "nvt_2021.6_request.mdp").read_text()
+    processed = (GMX / "mdout_2021.6_nvt.mdp").read_text()
+    # This grompp version retains the original spellings. Vary only the spelling
+    # of the request and compare against the unmodified processed fixture.
+    requested = (captured.replace("0.0020", "2e-3").replace("00500", "500")
+                 .replace("00250", "250").replace("V-rescale", "v-rescale")
+                 .replace("= yes", "= Yes").replace("Other   Water", "Other Water")
+                 .replace("1e-1    0.10", "0.1 1e-1"))
+    reading = _compare_parameters(ws_ctx, requested, processed)
+    assert not reading.unread
+    before, after = parse_mdp(requested), parse_mdp(processed)
+    assert {key for key in before if before[key] != after[key]} == {
+        "dt", "nsteps", "nstxout_compressed", "tcoupl", "continuation", "tc_grps", "tau_t"}
+    assert {key: row for key, row in reading.value.items() if row["differs"]} == {}
+    for key in before:
+        assert reading.value[key] == {
+            "requested": before[key], "processed": after[key], "differs": False}
+    assert reading.comparison_methods.keys() == reading.value.keys()
+    assert {key: reading.comparison_methods[key] for key in (
+        "dt", "nsteps", "tcoupl", "continuation", "tc_grps", "tau_t", "define")} == {
+            "dt": "number", "nsteps": "integer", "tcoupl": "enumeration",
+            "continuation": "enumeration", "tc_grps": "text_list",
+            "tau_t": "number_list", "define": "text"}
+
+
+@pytest.mark.parametrize("key,requested,processed,differs,method", [
+    ("dt", "0.00200000000000000001", "0.002", True, "number"),
+    ("nsteps", "9007199254740993", "9007199254740992", True, "integer"),
+    ("tcoupl", "v-rescale", "nose-hoover", True, "enumeration"),
+    ("tau_t", "0.1 0.2", "0.2 0.1", True, "number_list"),
+    ("tau_t", "0.1 0.2", "0.1", True, "number_list"),
+    ("tc_grps", "Other Water", "other Water", True, "text_list"),
+    ("define", "-DPOSRES", "-Dposres", True, "text"),
+    ("unknown_key", "1.0", "1", True, "uninterpreted_text"),
+    ("unknown_key", "A", "A", False, "uninterpreted_text"),
+    ("dt", "invalid", "0.002", True, "uninterpreted_text"),
+    ("pull_coord2_k", "1e2", "100.0", False, "number"),
+    ("annealing", "SINGLE no", "single NO", False, "enumeration_list"),
+    ("annealing_npoints", "02 3", "2 3", False, "integer_list"),
+    ("density_guided_simulation_shift_vector", "0, 0.1, 0", "0,1e-1,0", False,
+     "comma_number_list"),
+])
+def test_parameter_comparison_kinds(ws_ctx, key, requested, processed, differs, method):
+    reading = _compare_parameters(ws_ctx, f"{key} = {requested}", f"{key} = {processed}")
+    assert reading.value[key] == {
+        "requested": requested, "processed": processed, "differs": differs}
+    assert reading.comparison_methods[key] == method

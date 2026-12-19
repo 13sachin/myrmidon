@@ -63,9 +63,9 @@ def pp_potentials(monkeypatch):
 def ctx(tmp_path, engine, pp_potentials):
     """A ToolContext wired for tests: engines named but never run (quick calls answered by
     ``engine``), study workspaces under tmp, and runs booked on SimulatedBackend."""
-    import myrmidon.tools as basic
+    from myrmidon.server.tool_session import register_tools
 
-    basic.register_all()
+    register_tools()
     config = MyrmidonConfig(studies_root=tmp_path / "workspaces")
     # an attended context with a person at the keyboard, so a test may approve a plan;
     # `unattended` and `person` are the two axes a test sets to say otherwise

@@ -277,6 +277,10 @@ class EngineKey(BaseModel):
     written: bool = True  # GROMACS: mdout.mdp writes it whatever the input says
     block: bool = False  # CPMD: it opens lines its own END line closes (END CONSTRAINTS)
     doc: str = ""
+    # GROMACS: the value syntax established by the input parser or manual.
+    value_kind: Literal["number", "integer", "enumeration", "text", "number_list",
+                        "integer_list", "enumeration_list", "text_list",
+                        "comma_number_list"] | None = None
 
 
 class Catalog(BaseModel):

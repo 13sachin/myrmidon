@@ -31,27 +31,24 @@ from myrmidon.core.simulation import read_protocol, write_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
-from myrmidon.orchestration import pipeline
+from myrmidon.orchestration import pipeline, prompts
+from myrmidon.orchestration.conductor import (
+    CRITIC_OPENING_CHARS,
+    DRAFT_CHARS,
+    POST_ANALYSIS_REFEREE_PROMPT,
+    PRE_SPEND_CRITIC_PROMPT,
+    QUESTION_HEAD,
+    previous_session,
+    review_section,
+)
+from myrmidon.orchestration.prompts import workflow_system_prompt
 from myrmidon.orchestration.report import (
     RECORD_SECTIONS,
     report_for_request,
     review_snapshot,
 )
-from myrmidon.server.agent import pydantic_adapter
-from myrmidon.server.agent.prompts import workflow_system_prompt
-from myrmidon.server.agent.transcript import Transcript, model_calls
-from myrmidon.server.agent.workflow import (
-    CRITIC_OPENING_CHARS,
-    DRAFT_CHARS,
-    LEAD_EPISODE,
-    POST_ANALYSIS_REFEREE_PROMPT,
-    PRE_SPEND_CRITIC_PROMPT,
-    QUESTION_HEAD,
-    WorkflowRunner,
-    previous_session,
-    review_section,
-    run_critic,
-)
+from myrmidon.server.agent.transcript import Transcript, model_calls, tool_activity
+from myrmidon.server.agent.workflow import LEAD_EPISODE, WorkflowRunner, run_critic
 from myrmidon.workflows.force_matching.evidence import GUIDE as CALIBRATION_GUIDE
 from myrmidon.workflows.qmmm.evidence import GUIDE
 
@@ -61,7 +58,7 @@ QUESTION = "Which atoms hold the ion in the resting state?"
 #: digest in brief (``DIGEST_SUMMARY_CHARS``) with the record, the situation and the guides
 SYNTHESIS_CHARS = 30_000
 #: the bytes a PNG file opens with
-PNG = pydantic_adapter.IMAGE_SIGNATURES["image/png"]
+PNG = prompts.IMAGE_SIGNATURES["image/png"]
 
 
 def says(decision, *issues):
@@ -130,7 +127,7 @@ def _drafted(ctx, monkeypatch, approved=True, reported=True, signature=b"", run=
     if reported:
         written = REGISTRY.call("study_report", ctx, {"claims": [PRIMARY]})
         assert written.ok, written.summary
-    monkeypatch.setitem(pydantic_adapter.IMAGE_SIGNATURES, "image/png", signature)
+    monkeypatch.setitem(prompts.IMAGE_SIGNATURES, "image/png", signature)
     return paths
 
 
@@ -406,7 +403,7 @@ BOUND = {"claim": "the ligand stays bound", "status": "supported", "deliverables
 def test_a_request_carries_a_written_reports_call_where_its_record_reads(
         ws_ctx, recorded, carried):
     from myrmidon.core.provenance import new_event_id
-    from myrmidon.server.agent.workflow import _CALL_UNREAD, standing_report
+    from myrmidon.orchestration.conductor import _CALL_UNREAD, standing_report
 
     _claimed_study(ws_ctx.workspace, 42.0, None)
     assert REGISTRY.call("study_report", ws_ctx, {"claims": [BOUND]}).ok
@@ -590,7 +587,7 @@ def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
             planted_segments(ws_ctx, stage.name, [
                 {"trajectory": (f"{stage.name}/{stage.name}.trr", stage.name)}])
     _calibration_figures(ws, evaluation, ("shifts", "residuals", "retention"))
-    monkeypatch.setitem(pydantic_adapter.IMAGE_SIGNATURES, "image/png", b"")
+    monkeypatch.setitem(prompts.IMAGE_SIGNATURES, "image/png", b"")
     first = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True,
         lead_completion_fn=scripted(did("The calibration design is ready.")),
@@ -886,7 +883,7 @@ def test_workflow_carries_an_unfamiliar_workflow_through_review_and_resume(
 
     from myrmidon.core import mandate as mandates
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.server.agent import workflow
+    from myrmidon.orchestration import conductor as workflow
 
     ws = ws_ctx.workspace
     eps = tmp_path / "sessions"
@@ -1027,7 +1024,7 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert [f"{s['heading']}: offset {s['offset']}," in analysis for s in aside] == [
         True] * len(aside)
     # a session that completed leaves the next one of its phase no account of it
-    assert previous_session(events, sessions[-1]) == ""
+    assert previous_session(events, sessions[-1], tool_activity) == ""
     # the referee reads the same digest in brief, within the same bound
     refereed = [_text(model_calls(_events(eps, v.episode_id))[0]["messages"][1])
                 for v in resumed.critic_verdicts]
@@ -1047,8 +1044,8 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
     ceiling), each resume starting a new session too. The episode ends so on its tokens
     counted once or on what its calls are billed (``bound``). No referee reads a report the lead did
     not write. The cap ends the count: what follows it is counted afresh."""
+    from myrmidon.orchestration.conductor import MAX_ALLOWANCE_STOPS, allowance_stops
     from myrmidon.server.agent.loop import StopReason
-    from myrmidon.server.agent.workflow import MAX_ALLOWANCE_STOPS, allowance_stops
 
     assert sum(runs) == MAX_ALLOWANCE_STOPS
     eps = tmp_path / "eps"
@@ -1104,9 +1101,9 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
         (stop, account, 250, 450, 450) for stop in stopped]
     # each session after the first starts from what the one before it left: its account
     # and both its reads; the first, which follows none, states no such session
-    left_by = [previous_session(events[:n + 1], "analysis") for n in waits]
+    left_by = [previous_session(events[:n + 1], "analysis", tool_activity) for n in waits]
     opened = [messages[1]["content"] for messages in sent]
-    assert previous_session(events[:waits[0]], "analysis") == ""
+    assert previous_session(events[:waits[0]], "analysis", tool_activity) == ""
     assert all(account in block and "offset=0" in block and "offset=8000" in block
                for block in left_by)
     assert [block.strip() in request for block, request in zip(left_by, opened[1:],
@@ -1114,7 +1111,7 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
     assert left_by[0].strip() not in opened[0] and opened[0] != opened[1]
     assert [e["kind"] for e in events[-2:]] == ["allowance_cap", "phase"]
     # the session after the cap is handed the last account alone: no call of that session
-    after_cap = previous_session(events, "analysis")
+    after_cap = previous_session(events, "analysis", tool_activity)
     assert account in after_cap and "file_read" not in after_cap
     assert (events[-1]["phase"], allowance_stops(events)) == ("needs_researcher", [])
 
@@ -1131,7 +1128,7 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
 def test_the_walk_waits_on_a_job_until_it_ends_or_its_state_goes_unread(
         ws_ctx, monkeypatch, refreshes, reason):
     from myrmidon.core.observation import Observation
-    from myrmidon.server.agent.workflow import wait_on
+    from myrmidon.orchestration.conductor import wait_on
 
     said = iter(refreshes)
 
@@ -1160,7 +1157,7 @@ def test_a_positive_tool_wait_delivers_one_live_wake_before_the_job_ends(
     from myrmidon.execution import collect, jobs
     from myrmidon.execution.backend import JobSpec, JobState, JobStatus
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.server.agent import workflow
+    from myrmidon.orchestration import conductor as workflow
     from myrmidon.server.agent.loop import StopReason
 
     ws = ws_ctx.workspace
@@ -1307,8 +1304,8 @@ def test_a_positive_tool_wait_delivers_one_live_wake_before_the_job_ends(
 # the length of a choice another check decided: one within the line, one that fills it
 @pytest.mark.parametrize("choice_chars", [20, 400], ids=["short", "long"])
 def test_a_decision_stated_from_another_check_names_its_event_whole(choice_chars):
+    from myrmidon.orchestration.conductor import _decided_line
     from myrmidon.orchestration.lab import HANDOFF_LINE
-    from myrmidon.server.agent.workflow import _decided_line
 
     made = {"check": "check_a", "annealing": "anneal_a", "by": "model",
             "event": "prov_0123456789abcdef", "choice": "c" * choice_chars,
@@ -1316,3 +1313,82 @@ def test_a_decision_stated_from_another_check_names_its_event_whole(choice_chars
     line = _decided_line(made)
     assert len(line) <= HANDOFF_LINE // 2
     assert f"({made['by']}, {made['event']})" in line
+
+
+@pytest.mark.parametrize("reply, turns, outcome, reason, calls", [
+    (did(), 2, "completed", "COMPLETED", 1),
+    (did(), 1, "limit", "MAX_TURNS", 1),
+    (RuntimeError("unavailable"), 2, "failed", "MODEL_ERROR", 1),
+    (None, 2, "failed", "INTERRUPTED", 0),
+])
+def test_native_role_returns_the_answer_or_stop_and_its_cost(
+        ws_ctx, tmp_path, reply, turns, outcome, reason, calls):
+    from threading import Event
+
+    from myrmidon.server.agent.loop import NativeRunner
+    from myrmidon.server.agent.session import build_loop
+
+    def complete(**kwargs):
+        if isinstance(reply, Exception):
+            raise reply
+        return scripted(reply)(**kwargs)
+
+    runner = NativeRunner(build_loop(ws_ctx, "fake", tool_profile="critic", max_turns=turns,
+                                     transcript_dir=tmp_path, completion_fn=complete))
+    from myrmidon.orchestration.conductor import assignment
+
+    request = runner.prepare(assignment(
+        ws_ctx, "critic", "pre_spend", PRE_SPEND_CRITIC_PROMPT, QUESTION,
+        study_tokens=None, session_tokens=runner.loop.token_budget, model_calls=turns))
+    cancel = Event()
+    if reply is None:
+        cancel.set()
+    result = runner.run(request, cancel)
+    trace = model_calls(Transcript(tmp_path, Path(result.transcript_ref).stem).events())
+    assert (result.outcome, result.reason, result.usage["model_calls"]) == (outcome, reason, calls)
+    assert len(trace) == calls
+    assert result.final_text == getattr(reply, "content", None)
+    assert result.usage["prompt_tokens"] == sum(
+        call["response"]["usage"]["prompt_tokens"] for call in trace if "response" in call)
+
+
+def test_resume_preserves_a_lead_transcript_without_role_records(ws_ctx, tmp_path):
+    _proposed(ws_ctx)
+    first = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=tmp_path, lead_completion_fn=scripted(did()),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert first.awaits_approval
+    path = tmp_path / "lead.jsonl"
+    original = "".join(line for line in path.read_text().splitlines(keepends=True)
+                       if json.loads(line)["kind"] not in {
+                           "role_assignment", "role_result", "approval_wait"})
+    path.write_text(original)
+    resumed = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=tmp_path, lead_completion_fn=scripted(),
+        critic_completion_fn=scripted()).run(QUESTION, resume=True)
+    assert resumed.awaits_approval and not resumed.critic_verdicts
+    assert path.read_text().startswith(original)
+
+
+def test_final_turn_review(ws_ctx, tmp_path):
+    _proposed(ws_ctx)
+    read = FakeMessage(tool_calls=[FakeToolCall("doctor", {})])
+    result = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=tmp_path, lead_completion_fn=scripted(did()),
+        critic_completion_fn=scripted(*[read] * 5, says("approve"))).run(QUESTION)
+    assert result.awaits_approval
+    verdict, = result.critic_verdicts
+    assert (verdict.n_turns, verdict.decision) == (6, "approve")
+
+
+def test_explicit_resume_after_failed_setup(ws_ctx, tmp_path):
+    _proposed(ws_ctx)
+
+    def down(**kwargs):
+        raise ConnectionError
+
+    runner = WorkflowRunner("fake", ws_ctx, transcript_dir=tmp_path, lead_completion_fn=down,
+                            critic_completion_fn=scripted(says("approve")))
+    assert runner.run(QUESTION).status == "stopped"
+    result = runner.run(QUESTION, resume=True)
+    assert result.awaits_approval and not result.lead_episodes

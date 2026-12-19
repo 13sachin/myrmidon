@@ -300,8 +300,26 @@ def _lock(path: Path, *, wait: bool = False):
     return handle
 
 
-def claim_operator_turn(ws, digest: str, submission: str) -> bool:
-    """Charge a turn before inference so interrupted and concurrent episodes share the limit."""
+def release_unused_operator(ws, digest: str, submission: str, assignment_id: str) -> None:
+    """Undo only a reservation made by an interrupted assignment before its first turn."""
+    lock = _lock(ws.state_dir / LOCK_FILENAME, wait=True)
+    if lock is None:
+        return
+    try:
+        state = State(ws.state_dir / RECOVERY_FILE, digest)
+        reserved = state.operator_reservations.get(submission, {})
+        if reserved.get("assignment_id") != assignment_id or reserved.get("turns"):
+            return
+        state.handled.remove(reserved["collection"])
+        del state.operator_reservations[submission]
+        state.fixes -= 1
+        state.save()
+    finally:
+        lock.close()
+
+
+def claim_operator_turn(ws, digest: str, submission: str, *, through: int | None = None) -> bool:
+    """Charge before inference or reconcile a settled total including precharged turns."""
     lock = _lock(ws.state_dir / LOCK_FILENAME, wait=True)
     if lock is None:
         return False
@@ -311,9 +329,9 @@ def claim_operator_turn(ws, digest: str, submission: str) -> bool:
         if reserved is None:
             return True  # diagnostic calls have no authority without a reservation
         used = reserved.get("turns", 0)
-        if used >= OPERATOR_TURN_LIMIT:
+        if through is None and used >= OPERATOR_TURN_LIMIT:
             return False
-        reserved["turns"] = used + 1
+        reserved["turns"] = used + 1 if through is None else max(used, through)
         state.save()
         return True
     finally:

@@ -176,6 +176,9 @@ class ToolContext:
     # the study, its project and the config, as a scratch study's caller sets its own
     policy: object = None
     recovery: RecoveryAssignment | None = None
+    # A server may narrow dispatch for this context, including calls made by another tool.
+    tool_scope: Callable | None = None
+    actor: str | None = None
     # the provenance ids of what a workflow's operator sessions did, which its execution
     # digest lists (``orchestration/report.execution_digest``); None outside a workflow
     operator_events: Callable[[], list[str]] | None = None
@@ -547,7 +550,7 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
     return obs
 
 
-def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
+def _record(ctx: ToolContext | None, step: Step | str, params: dict, obs: Observation,
             approved: list[str], inputs: list[ArtifactRef], duration_s: float,
             kind: str = "call") -> None:
     workspace = getattr(ctx, "workspace", None)
@@ -555,13 +558,14 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
         return
     if not obs.record and obs.ok:
         return  # e.g. an unchanged job poll: nothing happened worth a ledger line
-    if kind in STOPS and stop_reason(step.name, obs) == _last_stop(workspace):
+    name = step.name if isinstance(step, Step) else step
+    if kind in STOPS and stop_reason(name, obs) == _last_stop(workspace):
         obs.findings = [*obs.findings, Finding(
             id="STOPPED_AGAIN",
-            message=f"{step.name} was stopped twice in a row for one reason, with "
-            f"nothing recorded between ({stop_reason(step.name, obs)[1]}): do not make "
+            message=f"{name} was stopped twice in a row for one reason, with "
+            f"nothing recorded between ({stop_reason(name, obs)[1]}): do not make "
             "this call again as it stands; the researcher is told",
-            details={"tool": step.name, "reason": stop_reason(step.name, obs)[1]})]
+            details={"tool": name, "reason": stop_reason(name, obs)[1]})]
     bound = CALL_MANDATE.get()
     # what a measuring call read, as its typed result states it for the event
     measured = obs.result.measured() if obs.result is not None else {}
@@ -572,10 +576,10 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
     # would mark a withheld file as opened even though the reader received no bytes.
     explicit = kind == "observe" or (obs.error is not None and obs.error.code == "FILE_SEALED")
     event_inputs = list(obs.inputs) if explicit else _merge_inputs(inputs, obs.inputs)
-    shown = REGISTRY.params_model(step.name) or step.request_model
+    shown = REGISTRY.params_model(name) or (step.request_model if isinstance(step, Step) else None)
     event = ProvenanceEvent(
         event_id=CALL_EVENT.get() or new_event_id(),
-        tool=step.name,
+        tool=name,
         params=params,
         command=obs.command,
         engine_versions=ctx.engine_versions(),
@@ -591,14 +595,14 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
         log_tail=obs.log_tail,
         kind=kind,
         knowledge_refs=knowledge_refs(obs),
-        params_schema=params_schema_hash(shown),
+        params_schema=params_schema_hash(shown) if shown else "",
         mandate=bound,
         measured=measured,
         result=obs.result,
         layouts=[row for row in layout_records(step.contract, ctx, params, event_inputs,
                                                obs.artifacts)
                  if row["relation"] != "preserves" or obs.preserved_order]
-        if step.contract is not None and obs.ok else [],
+        if obs.ok and isinstance(step, Step) and step.contract is not None else [],
         synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
     )
     booking_event = bool(getattr(obs, "job_id", None) and (bound or obs.kind == "call"))
@@ -672,9 +676,24 @@ class ToolRegistry:
                     continue
         return sorted(out, key=lambda pair: pair[0])
 
+    def refuse(self, name: str, ctx: ToolContext, arguments: dict, finding: Finding) -> Observation:
+        """Record a refusal before even an unregistered name can reach a step."""
+        obs = _refusal(name, [finding], [])
+        event = CALL_EVENT.set(new_event_id())
+        try:
+            _record(ctx, name, arguments, obs, [], [], duration_s=0.0, kind="gate_refused")
+        finally:
+            CALL_EVENT.reset(event)
+        return obs
+
     def call(self, name: str, ctx: ToolContext, raw_params: dict) -> Observation:
         """A model's call of a tool: its parameters read by the tool's params model, the
         step it names run and recorded once (``run_step``), and the study's view attached."""
+        if ctx.tool_scope is not None:
+            return ctx.tool_scope(name, raw_params, self._call)
+        return self._call(name, ctx, raw_params)
+
+    def _call(self, name: str, ctx: ToolContext, raw_params: dict) -> Observation:
         if name not in self._tools:
             raise UnknownToolError(f"unknown tool '{name}'")
         spec, fn, step = self._tools[name]

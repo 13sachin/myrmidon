@@ -118,7 +118,7 @@ def test_a_profile_exposes_its_tools_without_a_study(registry, profile, dispatch
 
 
 def test_the_critic_profile_reads_a_study_and_changes_nothing(registry):
-    from myrmidon.server.agent.workflow import (
+    from myrmidon.orchestration.conductor import (
         POST_ANALYSIS_REFEREE_PROMPT,
         PRE_SPEND_CRITIC_PROMPT,
     )

@@ -13,8 +13,7 @@ import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import replace
-from enum import StrEnum
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
 
@@ -30,7 +29,7 @@ from myrmidon.core.observation import (
     model_view,
 )
 from myrmidon.core.study_spec import Workflow, workflow
-from myrmidon.core.tool import REGISTRY, RecoveryAssignment, Refused, ToolContext, ToolRegistry
+from myrmidon.core.tool import REGISTRY, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
 from myrmidon.execution.files import PAGE_CHARS
 from myrmidon.execution.jobs import WATCH_CANCEL_EVENT
@@ -41,19 +40,36 @@ from myrmidon.orchestration.continuation import (
     _lock,
     claim_operator_turn,
 )
+from myrmidon.orchestration.prompts import default_system_prompt, read_attachment
+from myrmidon.orchestration.roles import (
+    BUDGET_STOPS,
+    OPERATOR_TOKEN_LIMIT,
+    RoleRequest,
+    RoleResult,
+    ScopedTools,
+    StopReason,
+    watch_reply,
+)
 from myrmidon.orchestration.spec import pinned_spec
-from myrmidon.server.agent.prompts import default_system_prompt
-from myrmidon.server.agent.pydantic_adapter import read_attachment
-from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
+from myrmidon.server.agent.transcript import (
+    TRANSCRIPT_FORMAT,
+    Transcript,
+    digest,
+    image_part,
+    trace_history,
+)
 from myrmidon.server.delivery import prepare_delivery
+from myrmidon.server.tool_session import PERSON_ACTIONS, PERSON_ONLY
 from myrmidon.tools.profiles import (
     LEAD_PHASE,
     OPERATOR_STAGE_FIELDS,
     by_name,
-    exposed,
     lead_phases,
+    operator_refusal,
     phases_showing,
+    recovery_assignment,
     shown,
+    tool_schemas,
 )
 
 #: what one tool result may take of the model's context, measured on the text it is sent
@@ -185,28 +201,6 @@ BILLED_NOTE = (" That figure counts each token of the session once. A call is bi
                "whole prompt and its answer: counted so, call by call, the session allows "
                "{billed} more tokens.")
 
-OPERATOR_TOKEN_LIMIT = 250_000
-
-
-class StopReason(StrEnum):
-    COMPLETED = "COMPLETED"
-    MAX_TURNS = "MAX_TURNS"
-    TOKEN_BUDGET = "TOKEN_BUDGET"
-    WALL_CLOCK = "WALL_CLOCK"
-    MODEL_ERROR = "MODEL_ERROR"
-    # the reply hit the output-token limit: what was cut off is not an answer
-    TRUNCATED = "TRUNCATED"
-    # the researcher pressed Ctrl-C (chat): the session is kept, the question unanswered
-    INTERRUPTED = "INTERRUPTED"
-    # the model looked at a job that is still running (``AgentLoop.stop_on_wait``): the
-    # episode ends there, the job named in ``Episode.waiting_on``, for its caller to wait on
-    WAITING = "WAITING"
-    JOB_STOPPED = "JOB_STOPPED"
-    # the tokens every call of the episode was billed reached what its caller may still
-    # spend (``AgentLoop.spend_limit``): the caller's ceiling, not the episode's work
-    TOKEN_CEILING = "TOKEN_CEILING"
-
-
 class Episode(BaseModel):
     episode_id: str
     model: str
@@ -246,40 +240,6 @@ class Episode(BaseModel):
     wall_s: float = 0.0  # from the first model call to the answer, or the stop
 
 
-def tool_schemas(registry: ToolRegistry, engines: dict, profile: str, *,
-                 blinded: bool = False) -> list[dict]:
-    """OpenAI-style tool definitions from the same specs the MCP server shows: the
-    profile's tools whose engines are present on this machine."""
-    specs = exposed(registry, engines, profile, operator_dispatch=True, blinded=blinded)
-    schemas = [
-        {
-            "type": "function",
-            "function": {
-                "name": spec.name,
-                "description": spec.description,
-                "parameters": spec.params_model.model_json_schema(),
-            },
-        }
-        for spec in specs
-    ]
-    if profile == "operator":
-        for schema in schemas:
-            fn = schema["function"]
-            if (allowed := OPERATOR_STAGE_FIELDS.get(fn["name"])) is None:
-                continue
-            params = fn["parameters"]
-            fields = params["properties"]
-            params["properties"] = {name: fields[name] for name in allowed}
-            params["additionalProperties"] = False
-            if fn["name"] == "stage_prepare":
-                params["properties"]["recovery"] = {"type": "boolean", "const": True}
-                params["required"] = [*allowed]
-                fn["description"] = "Prepare verified inputs for the assigned watch-stopped stage."
-            else:
-                fn["description"] = "Run the assigned stopped stage once under its mandate."
-    return schemas
-
-
 #: what a tool sent by name states after its description
 BY_NAME_NOTE = (" Listed by name: its parameters are not shown yet. A call with arguments "
                 "is read by them as any call: one they accept runs. One they do not "
@@ -312,37 +272,6 @@ def fields_of(schema: dict) -> dict:
     return {"fields": {name: kind(field)
                        for name, field in params.get("properties", {}).items()},
             "required": list(params.get("required", ()))}
-
-
-def watch_reply(answer: str, observations: Sequence[str]) -> dict:
-    """The lead's reply to a watch event as the recorded reason to keep waiting.
-
-    A JSON object anywhere in the reply (bare, fenced or within prose) gives the reason; else
-    the reply's text is the reason. The decision cites the provisional observations read in
-    the episode; another ID the reply names is kept as a note. Unknown keys are ignored."""
-    stated: dict = {}
-    decoder = json.JSONDecoder()
-    for at, char in enumerate(answer):
-        if char != "{":
-            continue
-        try:
-            value, _ = decoder.raw_decode(answer, at)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            stated = value
-            break
-    reason = stated.get("reason")
-    if not isinstance(reason, str) or not reason.strip():
-        reason = answer.strip() or "The lead's reply was empty."
-    decision = {"action": "wait", "reason": reason.strip()[:2000],
-                "observations": list(dict.fromkeys(observations))}
-    named = stated.get("observations")
-    notes = [str(ref) for ref in named if str(ref) not in observations] if isinstance(
-        named, list) else []
-    if notes:
-        decision["notes"] = notes
-    return decision
 
 
 def _dump_message(msg) -> dict:
@@ -429,6 +358,7 @@ class AgentLoop:
         # a file is read a page at a time, each page whole within ``RESULT_BUDGET``
         ctx.page_chars = PAGE_CHARS
         self.registry = registry
+        self._channel: ScopedTools | None = None
         self.max_turns = max_turns
         # the episode's work: its tokens counted once (``Episode.new_tokens``)
         self.token_budget = token_budget
@@ -517,7 +447,7 @@ class AgentLoop:
         self._opening_due = self.opening is not None
 
     def ask(self, prompt: str, attachments: Sequence[dict] = (), *,
-            watch_event: dict | None = None) -> Episode:
+            watch_event: dict | None = None, cancel: Event | None = None) -> Episode:
         """The researcher's next message, worked until an answer or a stop. The last call
         the episode allows (the last turn of ``max_turns``, the call that reaches
         ``token_budget`` at the size of the one before it, the last that ``billed_budget``
@@ -548,14 +478,11 @@ class AgentLoop:
         transcript.emit("user", content=prompt,
                         **({"attachments": attachments} if attachments else {}))
         if self._schemas is None:
-            built = self._offered is None
             self._schemas = self._all_tools()
-            if built:
-                transcript.emit("tools", n_tools=len(self._schemas),
-                                schema_chars=len(json.dumps(self._schemas, sort_keys=True)))
-        if self._opening_due:
-            offered = {s["function"]["name"] for s in self._schemas}
-            self._opening_due = self.opening["function"]["name"] in offered
+            transcript.emit("tools", n_tools=len(self._schemas),
+                            schema_chars=len(json.dumps(self._schemas, sort_keys=True)))
+        opening = self._opening_tool(self._schemas)
+        self._opening_due = False
         started = time.monotonic()
         episode = Episode(
             episode_id=transcript.episode_id,
@@ -576,7 +503,7 @@ class AgentLoop:
             and e.get("observation_id")
         ] if watch_event else []
         try:
-            self._work(episode, started)
+            self._work(episode, started, cancel, opening)
         except KeyboardInterrupt:
             self._close_open_calls()
             episode.stop_reason = StopReason.INTERRUPTED
@@ -749,14 +676,17 @@ class AgentLoop:
                 running.result()
         store = pipeline.existing_jobstore(ctx.workspace)
         for job_id in sorted(watched):
-            request = store.cancellation(job_id)
-            state = store.get(job_id).state
-            if state is JobState.CANCELLED or (
-                    not state.terminal and request is not None and request.approved_term is not None
-                    and (request.result is None or request.result.disposition != "refused")):
+            if pipeline.job_stopped(store, job_id):
                 stopped_jobs.append(job_id)
 
-    def _work(self, episode: Episode, started: float) -> None:
+    def _opening_tool(self, tools: Sequence[dict]) -> dict | None:
+        if self._opening_due and any(
+                s["function"]["name"] == self.opening["function"]["name"] for s in tools):
+            return self.opening
+        return None
+
+    def _work(self, episode: Episode, started: float, cancel: Event | None,
+              opening_tool: dict | None) -> None:
         transcript, messages = self.transcript, self.messages
         # the prompt and completion of the latest call, what of them it added to the
         # episode, what it was billed, and whether the allowance left has been stated
@@ -788,7 +718,7 @@ class AgentLoop:
 
             history_chars = len(json.dumps(messages, default=str))  # the whole history
             self._notify("thinking", turn=episode.n_turns + 1)
-            opening, self._opening_due = self._opening_due, False
+            opening = opening_tool is not None and not episode.n_turns
             # the last call the episode allows, by its turns or by its tokens at what the
             # latest call added (known from the second call on: the first adds its whole
             # prompt), is the model's to answer on: a tool called on it would return to
@@ -816,7 +746,7 @@ class AgentLoop:
                 if billed_left is not None:
                     stated["billed"], note = billed_left, note + BILLED_NOTE
                 messages.append({"role": "user", "content": note.format(**stated)})
-            tools, forced = ([self.opening], {"tool_choice": "required"}) if opening \
+            tools, forced = ([opening_tool], {"tool_choice": "required"}) if opening \
                 else ([] if closing else self._schemas, {})
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
                            settings={**self.sampling, **forced})
@@ -829,6 +759,8 @@ class AgentLoop:
             waits = list(self.retry_waits)
             with self._watch_model() as stopped_jobs:
                 while True:
+                    if cancel is not None and cancel.is_set():
+                        raise KeyboardInterrupt
                     called = time.monotonic()
                     if self.tool_profile == "operator":
                         remaining = self.wall_clock_s - (called - started)
@@ -973,7 +905,10 @@ class AgentLoop:
                                    "collected; each request offers its phase's tools"
                                    if owners else f"unknown tool '{name}': call one of the "
                                    "tools you were given")
-                        result_text = json.dumps({"ok": False, "summary": summary})
+                        rejection = {"ok": False, "summary": summary}
+                        if self._channel and name in PERSON_ACTIONS:
+                            rejection.update(summary=PERSON_ONLY, who="researcher")
+                        result_text = json.dumps(rejection)
                         messages.append(
                             {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                         )
@@ -986,9 +921,12 @@ class AgentLoop:
                     assignment = None
                     try:
                         if self.tool_profile == "operator":
-                            if name in OPERATOR_STAGE_FIELDS and self.ctx.workspace:
+                            if (not self._channel and name in OPERATOR_STAGE_FIELDS
+                                    and self.ctx.workspace):
                                 lock = _lock(self.ctx.workspace.state_dir / LOCK_FILENAME)
-                                assignment = self._recovery_assignment(name, args, lock)
+                                assignment = recovery_assignment(
+                                    self.ctx, self.assigned_stage, self.assigned_submission,
+                                    self.mandate_digest, name, args, lock)
                             reason = self._operator_refusal(
                                 name, args, assignment, episode, started)
                             if reason:
@@ -1043,22 +981,6 @@ class AgentLoop:
             return StopReason.TOKEN_BUDGET
         return StopReason.TOKEN_BUDGET if episode.new_tokens >= self.token_budget else None
 
-    def _recovery_assignment(self, name, args, lock) -> RecoveryAssignment | None:
-        if not (lock and self.assigned_stage and self.assigned_submission and self.mandate_digest):
-            return None
-        stage, submission, mandate_digest = (
-            self.assigned_stage, self.assigned_submission, self.mandate_digest)
-        ctx = self.ctx
-
-        def check() -> str:
-            if lock.closed:
-                return "recovery requires the assigned lock to be held"
-            return pipeline.operator_blocker(
-                ctx, mandate_digest, stage, submission, preparing=name == "stage_prepare",
-                walltime_min=args.get("walltime_min"))
-
-        return RecoveryAssignment(stage, submission, mandate_digest, check)
-
     def _watch_wait(self, answer: str) -> dict:
         if self._watch_event is None or self._watch_decided:
             return {}
@@ -1070,20 +992,7 @@ class AgentLoop:
             return "the assigned recovery action has already been attempted"
         if time.monotonic() - started >= self.wall_clock_s or self._tokens_spent(episode):
             return "the operator episode has reached its limit"
-        if not isinstance(args, dict):
-            return "tool arguments must be an object"
-        if name == "study_open" and args.get("path"):
-            return "read the assigned study with an empty path"
-        if name == "decision_record" and args.get("by", "model") != "model":
-            return "record only the operator's own decision"
-        if name in OPERATOR_STAGE_FIELDS:
-            if (assignment is None or args.get("stage") != assignment.stage
-                    or args.keys() - set(OPERATOR_STAGE_FIELDS[name])):
-                return "use only the authorized arguments for the assigned stopped stage"
-            if name == "stage_prepare" and args.get("recovery") is not True:
-                return "the assigned preparation requires recovery=true"
-            return assignment.check()
-        return ""
+        return "" if self._channel else operator_refusal(name, args, assignment)
 
     def _execute(self, name: str, args: dict, turn: int, started: float,
                  episode: Episode, call_id: str, ctx: ToolContext) -> str:
@@ -1135,7 +1044,8 @@ class AgentLoop:
                     f"model call {held[0]} of the session; again=true returns it once more")
             else:
                 self._watch_decided |= binding is not None
-                obs = self.registry.call(name, ctx, args)
+                obs = (self._channel.call(name, args) if self._channel
+                       else self.registry.call(name, ctx, args))
                 if name in self._whole:
                     self._asked.add(name)
                     if obs.failure == "invalid_params":
@@ -1156,10 +1066,10 @@ class AgentLoop:
                          summary=f"{name} raised {type(exc).__name__}: {exc}")
         finally:
             WATCH_CANCEL_EVENT.reset(token)
-        if ctx.recovery and name == "stage_run" and obs.ok and obs.job_id:
+        if self.tool_profile == "operator" and name == "stage_run" and obs.ok and obs.job_id:
             self._acted = True
-            transcript.emit("operator_action", stage=ctx.recovery.stage,
-                            submission=ctx.recovery.submission)
+            transcript.emit("operator_action", stage=self.assigned_stage,
+                            submission=self.assigned_submission)
         intent = watch_fields.pop("watch_intent", None)
         if (intent and getattr(obs, "cancellation_dispatched", None) is not False
                 and (getattr(obs, "cancellation_status", None)
@@ -1221,3 +1131,84 @@ class AgentLoop:
         self.messages.append({"role": "assistant", "content": "[Stopped by the researcher "
                               "before I finished. That request is dropped unless they ask "
                               "again.]"})
+
+
+@dataclass(frozen=True, kw_only=True)
+class NativeRequest(RoleRequest):
+    """Native turn policy and the existing job and recovery bindings."""
+
+    opening_tool: dict | None
+    wall_clock_s: float
+
+    @property
+    def first_tools(self) -> tuple[dict, ...]:
+        if self.opening_tool:
+            return (self.opening_tool,)
+        return self.tools if self.limits.model_calls > 1 else ()
+
+
+class NativeRunner:
+    """One native conversation, with a separate request and result for each assignment."""
+
+    def __init__(self, loop: AgentLoop, episodes: list[Episode] | None = None):
+        self.loop = loop
+        self.episodes = episodes
+
+    def start(self, transcript: Transcript, instructions: str, *,
+              history: list[dict] | None = None, fresh: bool = False) -> None:
+        """A phase change keeps the transcript and starts with only the instructions."""
+        if fresh:
+            history = [{"role": "system", "content": instructions}]
+        self.loop.start(instructions, transcript=transcript, messages=history)
+
+    def prepare(self, request: RoleRequest) -> NativeRequest:
+        """Apply the conversation's route, opening tool and current schema presentation."""
+        loop = self.loop
+        if request.role == "lead":
+            loop.phase = request.phase
+        tools = tuple(loop._all_tools())
+        route = f"{loop.endpoint}/{loop.model}" if loop.endpoint else loop.model
+        bound = replace(request, model_route=route, tools=tools, result_limits={
+            **RESULT_BUDGET.model_dump(), "page_chars": loop.ctx.page_chars})
+        return NativeRequest(**vars(bound), opening_tool=loop._opening_tool(tools),
+                             wall_clock_s=loop.wall_clock_s)
+
+    def run(self, request: NativeRequest, cancel: Event) -> RoleResult:
+        loop = self.loop
+        loop.max_turns = request.limits.model_calls
+        loop.token_budget = request.limits.session_tokens
+        loop.spend_limit = request.limits.study_tokens
+        loop.billed_budget = request.billed_tokens
+        loop.wall_clock_s = request.wall_clock_s
+        loop.stop_on_wait = request.stop_on_wait
+        loop.mandate_digest = request.mandate_digest
+        loop.assigned_submission = request.assigned_recovery
+        if loop.transcript is None:
+            loop.start(request.instructions)
+        loop._offered = list(request.tools)
+        if loop._schemas is not None:
+            loop._schemas = loop._offered
+        parts = [image_part(a.path, a.media_type, a.sha256) for a in request.attachments]
+        before = loop._calls
+        loop._channel = request.channel
+        try:
+            episode = loop.ask(request.task, parts, watch_event=request.watch_event, cancel=cancel)
+        finally:
+            loop._channel = None
+        stop = episode.stop_reason
+        if request.review_digest and stop == StopReason.MAX_TURNS and episode.final_answer:
+            # The last permitted call is reserved for the critic’s closing answer.
+            outcome = "completed"
+        elif stop in (*BUDGET_STOPS, StopReason.TOKEN_CEILING):
+            outcome = "limit"
+        elif stop in (StopReason.COMPLETED, StopReason.WAITING, StopReason.JOB_STOPPED):
+            outcome = "completed"
+        else:
+            outcome = "failed"
+        usage = episode.model_dump(include={"prompt_tokens", "completion_tokens", "cached_tokens",
+                                            "new_tokens", "n_turns"})
+        usage["model_calls"] = loop._calls - before
+        if self.episodes is not None:
+            self.episodes.append(episode)
+        return RoleResult(outcome, stop.value, episode.final_answer, usage,
+                          episode.transcript_path, episode.error, episode.waiting_on, episode.watch)

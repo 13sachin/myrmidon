@@ -1089,7 +1089,8 @@ def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequenc
         return refusal
     obs = _with_run_input(ctx, params, stage, stage_dir, templates, prepared, findings,
                           {"structure": structure, "topology": compiled_on, "index": index,
-                           "restraint_reference": params.restraint_reference}, later, held)
+                           "restraint_reference": params.restraint_reference}, later, held,
+                          protocol_digest=spec.simulation_digest())
     obs.artifacts += partition_artifacts
     if held and held.get("generated") and obs.ok:  # made here, from the system's topology
         root = ctx.workspace.root
@@ -1110,8 +1111,8 @@ def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequenc
         obs.inputs += [i for i in index_sources if i.path not in {a.path for a in obs.inputs}]
     if obs.ok:
         obs.artifacts += place_companions(ctx.workspace, stage, stage_dir)
-        obs.result = StagePreparation(stage=stage.name, protocol_digest=spec.simulation_digest(),
-                                      atom_manifest=_atom_manifest(ctx, obs.inputs, held))
+        assert isinstance(obs.result, StagePreparation)
+        obs.result.atom_manifest = _atom_manifest(ctx, obs.inputs, held)
         for rendered in renders:
             obs.artifacts += rendered.artifacts
             obs.inputs += rendered.inputs
@@ -1234,12 +1235,13 @@ def _held_system(ctx: ToolContext, spec, stage, params, stage_dir: Path,
 def _with_run_input(ctx: ToolContext, params, stage, stage_dir: Path,
                     templates: list, prepared: dict[str, str], findings: list,
                     system: dict[str, str | None], later: str,
-                    held: dict | None = None) -> Observation:
+                    held: dict | None = None, *, protocol_digest: str) -> Observation:
     """The stage's rendered files, with the run input the engine compiles from them when it
     has one and what it needs is there: what the compile read is this call's input."""
     root = ctx.workspace.root
     inputs: list[ArtifactRef] = []
     artifacts: list[ArtifactRef] = []
+    processed_parameters = None
     command = None
     for template in templates:
         engine = adapter(template.engine)
@@ -1258,9 +1260,14 @@ def _with_run_input(ctx: ToolContext, params, stage, stage_dir: Path,
             return _refused(compiled.summary, compiled.error.code, findings, compiled.error.hint,
                             files=prepared, log_tail=compiled.log_tail,
                             command=compiled.command)
-        artifacts += compiled.artifacts
+        for artifact in compiled.artifacts:
+            if artifact.role == "processed_parameters":
+                if stage.regime == "mm":
+                    processed_parameters = artifact
+            else:
+                artifacts.append(artifact)
+                prepared[artifact.role] = artifact.path
         command = compiled.command
-        prepared |= {a.role: a.path for a in compiled.artifacts}
         inputs += [ArtifactRef.from_path(ctx.workspace.resolve(prepared[kind]), kind, root=root),
                    *(ArtifactRef.from_path(path, k, root=root) for k, path in files.items())]
         if "topology" in files:  # what the topology includes, the engine reads with it
@@ -1276,6 +1283,8 @@ def _with_run_input(ctx: ToolContext, params, stage, stage_dir: Path,
         ok=True,
         summary=f"stage {stage.name} prepared: " + ", ".join(sorted(prepared.values())),
         files=prepared, findings=findings, artifacts=artifacts, inputs=inputs, command=command,
+        result=StagePreparation(stage=stage.name, protocol_digest=protocol_digest,
+                                processed_parameters=processed_parameters),
         refs=[f"stage:{stage.name}"])
 
 

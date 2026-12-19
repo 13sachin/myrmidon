@@ -810,7 +810,7 @@ def _dependency_cancelled(job, jobs, request):
     )
 
 
-def reserve_operator(ctx, outcome, mandate_digest):
+def reserve_operator(ctx, outcome, mandate_digest, *, assignment_id=None):
     """Reserve a diagnostic or resume a stopped watch attempt on its remaining turns."""
     ws = ctx.workspace
     lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME, wait=True)
@@ -888,6 +888,7 @@ def reserve_operator(ctx, outcome, mandate_digest):
             reserved = state.operator_reservations[run.submission] = {
                 "collection": run.source_event, "watch": watch_stop,
                 "receipts": job.meta.get("input_hashes", {}),
+                "assignment_id": assignment_id,
             }
         state.save()
         return {
@@ -1120,6 +1121,15 @@ def poll_delay(seconds: float, observations: Iterable[Observation]) -> float:
         if delay is not None and delay > 0:
             seconds = min(seconds, delay)
     return seconds
+
+
+def job_stopped(store, job_id: str) -> bool:
+    """A cancelled job or an approved watch stop still awaiting confirmation."""
+    request = store.cancellation(job_id)
+    state = store.get(job_id).state
+    return state == JobState.CANCELLED or (
+        not state.terminal and request is not None and request.approved_term is not None
+        and (request.result is None or request.result.disposition != "refused"))
 
 
 def watch_jobs(ctx: ToolContext, *, digest: str | None = None) -> tuple[str, ...]:
