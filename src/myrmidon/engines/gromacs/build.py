@@ -316,7 +316,7 @@ def _converter_rows(index: str, source: list[str], output: list[str | None]
         return None
     try:
         groups = ndx_groups(index)
-    except ValueError:
+    except ValueError:  # No data lost: a malformed index establishes no correspondence.
         return None
     if len(groups) == 1 and groups[0][0] == "prot_sort":
         pairs = [([row], [i]) for i, row in enumerate(groups[0][1], 1)]

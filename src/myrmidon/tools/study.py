@@ -128,7 +128,7 @@ class StudyLedgerParams(LedgerQueryRequest):
     query_ledger,
     description="Read the study ledger by kind. Choose findings, review, runs (job state, "
     "data source and core-hours), decisions, digest (one section) or atom_origin "
-    "(a selected PDB atom by event, output and atom).",
+    "(a selected or built atom by event, output and atom).",
     tags={"workspace"},
 )
 def study_ledger(ctx: ToolContext, params: StudyLedgerParams) -> Observation:

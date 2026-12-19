@@ -422,7 +422,6 @@ def _mapping(ctx, product, output):
 
 
 @pytest.mark.parametrize("control", ["missing", "altered", "opaque"])
-@pytest.mark.xfail(strict=True, reason="Step 2: distinguish absent and unordered correspondence")
 def test_atom_origin_build_limits(ws_ctx, origin_selections, control):
     selection = origin_selections[0]
     built = _origin_build(ws_ctx, selection, "OE2", opaque=control == "opaque")
@@ -1046,8 +1045,7 @@ def test_atom_origin_gate_baseline(ws_ctx, origin_selections):
 
 @pytest.mark.parametrize("check,options", [
     pytest.param(_selection_check, {}, id="selection"),
-    pytest.param(_build_check, {}, id="build", marks=pytest.mark.xfail(
-        strict=True, reason="Step 2: compose converter and selection origins")),
+    pytest.param(_build_check, {}, id="build"),
     pytest.param(_run_check, {}, id="runs", marks=pytest.mark.xfail(
         strict=True, reason="Step 3: bind origins to exact submissions")),
     *[pytest.param(_solvation_check, {"combined": combined}, id=f"solvation-{combined}",

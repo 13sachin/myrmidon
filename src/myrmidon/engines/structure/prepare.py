@@ -748,12 +748,14 @@ def _residue_label(atom: PdbAtom) -> str:
 
 
 def selected_origins(source: Path, output: Path, mapping: AtomMapping, target: MappedAtoms,
-                     atom: str) -> list[dict]:
-    """Resolve the name only in the selected PDB. Every match needs a witnessed row."""
+                     atom: str | list[int]) -> list[dict]:
+    """Follow a selected name or all selected ordinals supported by a conversion."""
     selected = parse_pdb_atoms(output.read_text())
     atoms = selected.value[0]
-    matches = [i for i, a in enumerate(atoms, 1) if f"{_residue_label(a)}.{a.name}" == atom]
-    if selected.unread or not matches:
+    matches = atom if isinstance(atom, list) else [
+        i for i, a in enumerate(atoms, 1) if f"{_residue_label(a)}.{a.name}" == atom]
+    if (selected.unread or not matches or any(not 1 <= i <= len(atoms) for i in matches)
+            or any(b.target_start + b.count - 1 > len(atoms) for b in target.ranges or ())):
         return []
     raw, deposit = read_structure_atoms(source).value
     if deposit.source_atoms != mapping.source_atoms:
@@ -761,11 +763,10 @@ def selected_origins(source: Path, output: Path, mapping: AtomMapping, target: M
     by_row = {a.source_row: a for a in raw}
     origins = []
     for ordinal in matches:
-        block = next((b for b in target.ranges or ()
-                      if b.target_start <= ordinal < b.target_start + b.count), None)
-        if block is None or block.target_start + block.count - 1 > len(atoms):
+        rows = target.sources(ordinal)
+        if not rows or len(rows) != 1:
             return []
-        row = block.source_start + ordinal - block.target_start
+        row = rows[0]
         a = by_row.get(row)
         if a is None:
             return []

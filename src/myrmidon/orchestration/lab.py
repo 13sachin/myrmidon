@@ -973,59 +973,126 @@ class LedgerQueryRequest(BaseModel):
     status: Literal["", "open", "resolved"] = Field(
         default="", description="only findings in this state")
     limit: int = Field(default=20, ge=1, le=100, description="the most rows returned")
-    event: str = Field(default="", description="producing selection event (atom_origin)")
-    output: str = Field(default="", description="selected PDB path on that event (atom_origin)")
-    atom: str = Field(default="", description="atom in that PDB, e.g. A:GLY10.CA (atom_origin)")
+    event: str = Field(default="", description="selection or build event (atom_origin)")
+    output: str = Field(default="", description="structure path on that event (atom_origin)")
+    atom: str = Field(default="", description="selected A:GLY10.CA or built protein A:10 CA")
 
 
-def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
-    """Follow only the named producer's layout and its own hashed endpoints."""
-    from myrmidon.core.access import SessionPolicy
+def _mapped_output(ws, policy, event, name):
+    """Check the map and both endpoints against this producer's ledger entries."""
     from myrmidon.core.artifacts import sha256_cached
     from myrmidon.core.contracts import AtomMapping
-    from myrmidon.engines.structure.prepare import select_structure, selected_origins
 
-    if not (request.event and request.output and request.atom):
-        return failed("INVALID_PARAMS", "atom_origin needs event, output and atom")
-    ws = ctx.workspace
-    event = ws.ledger.get(request.event)
-    hop = dict(event=request.event, operation=event.tool if event else query_ledger.step.name)
-    unknown = Observation(ok=True, record=False, summary="Atom origin unknown",
-                          status="unknown", origins=[], evidence=[hop])
-    if not event or not event.ok or event.tool != select_structure.step.name:
-        return unknown
-    layout = next((r for r in event.layouts if r.get("output") == request.output
+    layout = next((r for r in event.layouts if r.get("output") == name
                    and r.get("relation") == "mapped"), None)
     if not layout:
-        return unknown
+        return None
     source = next((a for a in event.inputs if a.role == "structure"), None)
     output = next((a for a in event.outputs if a.role == "structure"
-                   and a.path == request.output and a.sha256 == layout.get("sha256")), None)
+                   and a.path == name and a.sha256 == layout.get("sha256")), None)
     ref = next((a for a in event.outputs if a.role == "atom_mapping"
                 and a.path == layout.get("mapping") and a.sha256 == layout.get("mapping_sha256")),
                None)
     if not source or not output or not ref:
-        return unknown
-    policy = SessionPolicy.of(ctx)
+        return None
+    path, before, after = (policy.artifact(a.path) for a in (ref, source, output))
+    mapping = AtomMapping.read(path, ref.sha256)
+    if (mapping.study != ws.root.name or mapping.producer != event.event_id
+            or mapping.source != source or sha256_cached(before) != source.sha256
+            or sha256_cached(after) != output.sha256):
+        return None
+    target = next((t for t in mapping.targets if t.target == output), None)
+    if target is None:
+        return None
+    return mapping, target, ref, before, after
 
+
+def _build_ordinal(ws, policy, event, ref, output, atom: str) -> int | None:
+    """Resolve the name in the build's sealed manifest without refreshing it."""
+    from myrmidon.analysis.selection import SelectionFinding, resolve
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.manifest import FileRead, NamedAtom, manifest_location, read_manifest
+
+    top = next((a for a in event.outputs if a.role == "topology"), None)
+    structure = next((a for a in event.outputs if a.role == "structure"), None)
+    if not top or not structure or structure.sha256 != output.sha256:
+        return None
+    path = policy.artifact(top.path)
+    manifest = read_manifest(policy.artifact(str(manifest_location(ws, path))))
+    if manifest is None or sha256_cached(path) != top.sha256:
+        return None
+    if FileRead(role=ref.role, path=ref.path, sha256=ref.sha256) not in manifest.atom_mappings:
+        return None
+    for art in (top, structure):
+        held = FileRead(role=art.role, path=Path(art.path).name, sha256=art.sha256)
+        if held not in manifest.files:
+            return None
+    found = resolve(manifest, NamedAtom.model_validate(atom).selection())
+    if isinstance(found, SelectionFinding):
+        return None
+    rows = found.atoms()
+    return rows[0] if len(rows) == 1 else None
+
+
+def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
+    """Follow the named output through its recorded producers to the first gap."""
+    from myrmidon.core.access import SessionPolicy
+    from myrmidon.engines.structure.prepare import select_structure, selected_origins
+    from myrmidon.execution.jobs import build_system
+
+    if not (request.event and request.output and request.atom):
+        return failed("INVALID_PARAMS", "atom_origin needs event, output and atom")
+    ws = ctx.workspace
+    policy = SessionPolicy.of(ctx)
+    evidence = []
+
+    def answer(status="unknown", origins=()):
+        return Observation(ok=True, record=False, summary=f"Atom origin {status}", status=status,
+                           origins=list(origins), evidence=evidence)
+
+    event = ws.ledger.get(request.event)
+    operation = event.tool if event else query_ledger.step.name
+    evidence.append(dict(event=request.event, operation=operation))
+    if not event or not event.ok:
+        return answer()
+    name, atom = request.output, request.atom
     try:
-        path, before, after = (policy.artifact(a.path) for a in (ref, source, output))
-        mapping = AtomMapping.read(path, ref.sha256)
-        if (mapping.study != ws.root.name or mapping.producer != event.event_id
-                or mapping.source != source or sha256_cached(before) != source.sha256
-                or sha256_cached(after) != output.sha256):
-            return unknown
-        target = next((t for t in mapping.targets if t.target == output), None)
-        if target is None:
-            return unknown
-        origins = selected_origins(before, after, mapping, target, request.atom)
+        if event.tool == build_system.step.name:
+            held = _mapped_output(ws, policy, event, name)
+            if held is None:
+                return answer()
+            mapping, target, ref, _, _ = held
+            evidence[-1]["sha256"] = ref.sha256
+            ordinal = _build_ordinal(ws, policy, event, ref, target.target, atom)
+            if ordinal is None:
+                return answer()
+            evidence[-1]["ordinal"] = ordinal
+            rows = target.sources(ordinal)
+            if rows is None:
+                return answer()
+            if not rows:
+                return answer("created", [dict(event=event.event_id, output=name, ordinal=ordinal)])
+            if not mapping.source_event:
+                return answer()
+            event = ws.ledger.get(mapping.source_event)
+            operation = event.tool if event else select_structure.step.name
+            evidence.append(dict(event=mapping.source_event, operation=operation))
+            if not event or not event.ok or mapping.source not in event.outputs:
+                return answer()
+            name, atom = mapping.source.path, rows
+        if event.tool != select_structure.step.name:
+            return answer()
+        held = _mapped_output(ws, policy, event, name)
+        if held is None:
+            return answer()
+        mapping, target, ref, before, after = held
+        evidence[-1]["sha256"] = ref.sha256
+        origins = selected_origins(before, after, mapping, target, atom)
     except (OSError, ValueError):
-        return unknown
+        return answer()
     if not origins:
-        return unknown
-    status = "exact" if len(origins) == 1 else "ambiguous"
-    return Observation(ok=True, record=False, summary=f"Atom origin {status}", status=status,
-                       origins=origins, evidence=[dict(hop, sha256=ref.sha256)])
+        return answer()
+    return answer("exact" if len(origins) == 1 else "ambiguous", origins)
 
 
 def one_line(text, width: int = 300) -> str:
