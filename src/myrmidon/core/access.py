@@ -92,6 +92,12 @@ class SessionPolicy:
         writes its own directory and reads what this session reads."""
         return replace(self, study=scratch.resolve(), home=self.home or self.study)
 
+    def artifact(self, path: str) -> Path:
+        """Authorize a recorded path exactly as pinned, without searching by basename."""
+        target = authorize(self, self.study / path, "read", named=path)
+        require_unsealed(self, target)
+        return target
+
     def siblings(self) -> tuple[Path, ...]:
         """The other studies of this project in the session's studies directory."""
         if self.project is None or self.studies is None or not self.studies.is_dir():

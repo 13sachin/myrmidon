@@ -477,7 +477,8 @@ def preparation_spine(ws, events: list[ProvenanceEvent]) -> PreparationSpine:
     by_id = {e.event_id: e for e in events if e.ok and e.kind == 'call'}
     for event in by_id.values():
         if isinstance(event.result, StructurePreparation):
-            stale = _changed_artifacts(ws, [*event.inputs, *event.outputs])
+            structures_written = [a for a in event.outputs if a.role != 'atom_mapping']
+            stale = _changed_artifacts(ws, [*event.inputs, *structures_written])
             phase = event.result.phase
             structures[phase] = StructurePosition(
                 state=phase + (', stale' if stale else ''), event=event, stale=stale)

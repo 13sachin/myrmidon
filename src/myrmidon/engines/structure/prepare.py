@@ -13,9 +13,11 @@ import httpx
 from pydantic import AliasChoices, BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.contracts import Contract, Produces, new_atoms
+from myrmidon.core.contracts import AtomMapping, Contract, MappedAtoms, Produces, new_atoms
 from myrmidon.core.evidence import SelectedLigand, StructurePreparation
+from myrmidon.core.manifest import spans
 from myrmidon.core.observation import Observation, failed, refused
+from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS
 from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
@@ -52,6 +54,9 @@ class PdbAtom(BaseModel):
 
     record: str  # ATOM or HETATM
     serial: int
+    #: One-based row before alternate selection, filtering and renaming.
+    source_row: int | None = Field(default=None, exclude=True)
+    site_label: str = Field(default="", exclude=True)
     name: str
     altloc: str
     resname: str
@@ -149,7 +154,7 @@ def parse_pdb_atoms(text: str) -> Reading[tuple[list[PdbAtom], int, list[str]]]:
                 segment += 1
             after_ter = False
             element = line[76:78].strip() or name.lstrip("0123456789")[:1]
-            atoms.append(PdbAtom(record=record, serial=serial, name=name,
+            atoms.append(PdbAtom(record=record, serial=serial, name=name, source_row=len(atoms) + 1,
                                  altloc=line[16].strip(), resname=line[17:21].strip(),
                                  chain=chain, resseq=resseq, segment=segment,
                                  icode=line[26].strip(), element=element.upper(),
@@ -185,6 +190,8 @@ class Deposit(BaseModel):
     """What a deposited file states besides its first model's atoms."""
 
     models: int = 1
+    first_model: int = 1
+    source_atoms: int = 0
     conect: list[str] = Field(default_factory=list)
     links: list[DepositLink] = Field(default_factory=list)
     #: residue label ("A:LYS141") -> the atoms the deposit says it did not observe
@@ -205,6 +212,7 @@ def read_structure_atoms(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
     atom_read = parse_pdb_atoms(text)
     atoms, models, conect = atom_read.value
     ph = resolution = None
+    model = re.search(r"^MODEL\s+(\d+)", text, re.MULTILINE)
     links = []
     reading = Reading((atoms, Deposit()), atom_read.unread)
     try:
@@ -231,7 +239,8 @@ def read_structure_atoms(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
                 links.append(DepositLink(
                     first=LinkedAtom.model_validate(serials[ids[0]].model_dump()),
                     second=LinkedAtom.model_validate(serials[other].model_dump()), kind="CONECT"))
-    reading.value = (atoms, Deposit(models=models, conect=conect, links=links,
+    reading.value = (atoms, Deposit(models=models, first_model=int(model[1]) if model else 1,
+                                    source_atoms=len(atoms), conect=conect, links=links,
                                     missing=remark_missing_atoms(text),
                                     missing_residues=remark_missing_residues(text),
                                     experimental_ph=ph, resolution_a=resolution))
@@ -253,6 +262,11 @@ def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
     import gemmi
 
     st = gemmi.read_structure(str(path))
+    # Gemmi groups interleaved rows by residue. Its serial is the atom_site id.
+    block = gemmi.cif.read(str(path)).sole_block()
+    sites = block.find("_atom_site.", ["id", "label_asym_id", "label_comp_id",
+                                       "label_seq_id", "label_atom_id"])
+    rows = {site.str(0): i for i, site in enumerate(sites, 1)}
     atoms: list[PdbAtom] = []
     segment = -1
     previous = None
@@ -263,13 +277,18 @@ def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
                 segment += 1
                 previous = identity
             for a in res:
+                row = rows.get(str(a.serial))
+                label = ""
+                if row is not None:
+                    site = sites[row - 1]
+                    label = f"{site.str(1)}:{site.str(2)}{site.str(3)}.{site.str(4)}"
                 atoms.append(PdbAtom(
+                    source_row=row, site_label=label,
                     record="HETATM" if res.het_flag == "H" else "ATOM", serial=a.serial,
                     name=a.name, altloc=a.altloc if a.altloc != "\x00" else "",
                     resname=res.name, chain=chain.name, resseq=res.seqid.num, segment=segment,
                     icode=res.seqid.icode.strip(), element=a.element.name.upper(),
                     x=a.pos.x, y=a.pos.y, z=a.pos.z, occupancy=a.occ, bfactor=a.b_iso))
-    block = gemmi.cif.read(str(path)).sole_block()
     ph = block.find_value("_exptl_crystal_grow.pH")
     resolution = (Reading(st.resolution) if st.resolution else
                   _number(block.find_value("_refine.ls_d_res_high") or "", 0))
@@ -301,6 +320,8 @@ def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
         missing_residues.append((gemmi.cif.as_string(row[0]), number, icode,
                                  gemmi.cif.as_string(row[1])))
     reading = Reading((atoms, Deposit(models=max(len(st), 1), missing=missing,
+                                      first_model=st[0].num if len(st) else 1,
+                                      source_atoms=len(sites) or len(atoms),
                                       links=_deposit_links(st),
                                       missing_residues=missing_residues,
                                       experimental_ph=ph_read.value,
@@ -326,7 +347,8 @@ def hetero_chain_ids(names: list[str], used: set[str]) -> dict[str, str]:
 
 
 def pdb_records(polymer: list[PdbAtom], hetero: list[PdbAtom], chains: dict[str, str],
-                header: str, *, end_after: set[tuple[str, int, str]] | None = None) -> str:
+                header: str, *, end_after: set[tuple[str, int, str]] | None = None,
+                source_rows: list[int | None] | None = None) -> str:
     """The macromolecule file: each polymer chain closed by TER, then each kept heteroatom
     residue name as a chain of its own, its residues numbered from 1, closed by TER. The
     numbering is the new chain's: two kept residues of one name from two selected chains
@@ -338,6 +360,8 @@ def pdb_records(polymer: list[PdbAtom], hetero: list[PdbAtom], chains: dict[str,
     def record(a: PdbAtom, **update) -> str:
         nonlocal written
         written += 1
+        if source_rows is not None:
+            source_rows.append(a.source_row)
         return a.model_copy(update={"serial": written, **update}).line
 
     for i, a in enumerate(polymer):
@@ -1541,13 +1565,20 @@ def _relabel(label: str, chains: dict[str, str]) -> str:
     return f"{chains.get(chain, chain)}{sep}{rest}"
 
 
-@recorded("structure_select", contract=Contract(consumes={"structure": "structure"},
-                                               produces=(Produces("structure"),)))
+@recorded("structure_select", contract=Contract(
+    consumes={"structure": "structure"},
+    produces=(Produces("structure", layout_of=lambda _: ("mapped", "atom_mapping")),
+              Produces("atom_mapping"))))
 def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observation:
     """The macromolecule a deposit holds (the chains kept, residues mutated or renamed as
     named, missing heavy atoms built), one file per ligand copy, and what is discarded, with
     the counts and the dictionary's facts."""
     source = resolve_in_ws(ctx, params.structure)
+    source_ref = next((a for a in CALL_INPUTS.get() if a.role == "structure"), None)
+    extra_inputs = []
+    if source_ref is None:
+        source_ref = ArtifactRef.from_path(source, "structure", root=ctx.workspace.root)
+        extra_inputs.append(source_ref)
 
     read_findings: list[Finding] = []
 
@@ -1600,6 +1631,8 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
                 "name a HETATM residue of a kept chain by its deposited label, or a residue "
                 "name to keep every copy", ["keep"]))
     kept_residues = {a.residue for a in polymer + hetero + ligand_atoms}
+    omitted = spans({a.source_row for a in raw if a.source_row is not None} -
+                    {a.source_row for a in polymer + hetero + ligand_atoms})
     gaps = chain_gap_findings(polymer, deposit)
     advisory = [*discarded_chain_findings(atoms, polymer + hetero + ligand_atoms),
                 *ligand_bond_findings(polymer, ligand_atoms, deposit), *gaps]
@@ -1673,6 +1706,7 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
                                    | set(chain_ids.values()))
     stage = ctx.workspace.stage("select")
     protein_path = stage_output(stage, params.protein_output)
+    rows: list[int | None] = []
     protein_path.write_text(pdb_records(
         polymer, hetero, kept_chains,
         f"REMARK   myrmidon structure_select from {source.name}: chains "
@@ -1680,7 +1714,8 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
         + "".join(f"\nREMARK   chain {k} written as {v}" for k, v in chain_ids.items()
                   if k != v)
         + (f"\nREMARK   built by PDBFixer: {_listed(built)}" if built else "")
-        + "".join(f"\nREMARK   mutated: {m}" for m in mutated), end_after=end_after))
+        + "".join(f"\nREMARK   mutated: {m}" for m in mutated), end_after=end_after,
+        source_rows=rows))
     artifacts = [ArtifactRef.from_path(protein_path, "structure", root=ctx.workspace.root)]
     # one file per copy, each with its dictionary facts beside it: advisory, so an offline
     # selection still succeeds, and checked against the copy's own heavy atoms
@@ -1690,6 +1725,16 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
                               deposit_atoms=atoms, kept=kept_residues)
     artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",
                                         root=ctx.workspace.root) for lig in ligands]
+    mapping = AtomMapping(
+        study=ctx.workspace.root.name, producer=CALL_EVENT.get(),
+        source=source_ref, source_atoms=deposit.source_atoms, omitted=omitted,
+        targets=[MappedAtoms.selected(artifacts[0], rows), *(
+            MappedAtoms.selected(ref, [a.source_row for a in inst])
+            for ref, inst in zip(artifacts[1:], instances, strict=True))])
+    path = stage / f"{mapping.producer}.atoms.json"
+    with path.open("x") as stream:
+        stream.write(mapping.model_dump_json())
+    map_ref = ArtifactRef.from_path(path, "atom_mapping", root=ctx.workspace.root)
     advisory += _ligand_findings(ligands)
     if deposit.models > 1:
         advisory.append(Finding(
@@ -1726,7 +1771,8 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
         + "".join(f"; {m}" for m in mutated)
         + (f"; built {sum(map(len, built.values()))} missing heavy atoms in "
            f"{', '.join(built)}" if built else ""),
-        artifacts=artifacts,
+        inputs=extra_inputs,
+        artifacts=[*artifacts, map_ref],
         result=StructurePreparation(
             phase="selected", chains=params.chains, kept=dict(kept),
             n_atoms=len(polymer) + len(hetero) + sum(lig["atoms"] for lig in ligands),

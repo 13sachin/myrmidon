@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
@@ -28,12 +28,40 @@ from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.validation import Finding
 
 
+class AtomRange(BaseModel):
+    """Consecutive source rows written in order, starting at one-based ordinals."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_start: StrictInt = Field(gt=0)
+    target_start: StrictInt = Field(gt=0)
+    count: StrictInt = Field(gt=0)
+    source_stride: Literal[1] = 1
+    target_stride: Literal[1] = 1
+    offsets: tuple[Literal[0]] = (0,)
+
+
 class MappedAtoms(BaseModel):
-    """A target atom's 1-based source ordinal, or None for an atom introduced in the target."""
+    """Explicit source ordinals (None for additions), or witnessed ranges with gaps."""
 
     model_config = ConfigDict(extra="forbid")
     target: ArtifactRef
-    source_ordinals: list[StrictInt | None]
+    source_ordinals: list[StrictInt | None] = Field(
+        default_factory=list, exclude_if=lambda v: not v)
+    ranges: list[AtomRange] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @classmethod
+    def selected(cls, target: ArtifactRef, rows: list[int | None]) -> MappedAtoms:
+        """Compress consecutive rows, leaving unwitnessed output rows unmapped."""
+        ranges: list[AtomRange] = []
+        for i, row in enumerate(rows, 1):
+            if row is None:
+                continue
+            if (ranges and i == ranges[-1].target_start + ranges[-1].count
+                    and row == ranges[-1].source_start + ranges[-1].count):
+                ranges[-1].count += 1
+            else:
+                ranges.append(AtomRange(source_start=row, target_start=i, count=1))
+        return cls(target=target, ranges=ranges)
 
 
 class AtomMapping(BaseModel):
@@ -43,11 +71,24 @@ class AtomMapping(BaseModel):
     source: ArtifactRef
     source_atoms: int = Field(gt=0)
     targets: list[MappedAtoms] = Field(default_factory=list)
+    study: str = Field(default="", exclude_if=lambda v: not v)
+    producer: str = Field(default="", exclude_if=lambda v: not v)
+    omitted: list[tuple[int, int]] = Field(default_factory=list, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def valid_ordinals(self):
         held = {}
         for target in self.targets:
+            if target.ranges is not None:
+                end = 0
+                for block in target.ranges:
+                    if (block.target_start <= end
+                            or block.source_start + block.count - 1 > self.source_atoms):
+                        raise ValueError("overlapping or out-of-bounds atom range")
+                    end = block.target_start + block.count - 1
+                if target.source_ordinals:
+                    raise ValueError("a target uses either ranges or explicit ordinals")
+                continue
             if not target.source_ordinals or not any(v is not None for v in target.source_ordinals):
                 raise ValueError("a correspondence must retain source atoms")
             if any(v is not None and not 1 <= v <= self.source_atoms
@@ -334,9 +375,10 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
     """What a call that ran declares of its atom-bearing outputs' atoms, each bound to the
     concrete files: ``{"output", "sha256", "relation"}``, and for a preserving or mapped
     output the input it names (``"source"``/``"mapping"`` and its ``..._sha256``) as the
-    call read it. A declaration whose named input the call did not read records nothing:
+    call read or produced it. A declaration without its named artifact records nothing:
     no correspondence is established without the file it is to."""
     read = {ref.role: ref for ref in inputs}
+    written = {ref.role: ref for ref in outputs}
     out: list[dict] = []
     for p in contract.produces:
         if p.layout_of is None:
@@ -352,6 +394,8 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
             record = {"output": art.path, "sha256": art.sha256, "relation": relation}
             if param is not None:
                 named = read.get(param)
+                if relation == "mapped" and named is None:
+                    named = written.get(param)
                 if named is None:
                     continue
                 field = "source" if relation == "preserves" else "mapping"

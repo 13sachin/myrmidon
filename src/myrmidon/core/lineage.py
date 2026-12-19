@@ -906,7 +906,9 @@ def atom_descent(ws, sha: str, origin: str) -> str:
     ``unresolved`` when nothing recorded establishes it, however many atoms the two hold. A
     call's declaration is read as it was recorded then, never by what its tool declares
     now."""
+    from myrmidon.core.access import SessionPolicy
     from myrmidon.core.contracts import AtomMapping
+    from myrmidon.core.tool import Refused
 
     records: dict[str, list[tuple]] = {}
     for ev in ws.ledger.events():
@@ -925,8 +927,9 @@ def atom_descent(ws, sha: str, origin: str) -> str:
                     return below
             elif rec["relation"] == "mapped":
                 try:
-                    mapping = AtomMapping.read(ws.resolve(rec["mapping"]), rec["mapping_sha256"])
-                except (OSError, ValueError, KeyError):
+                    path = SessionPolicy(study=ws.root).artifact(rec["mapping"])
+                    mapping = AtomMapping.read(path, rec["mapping_sha256"])
+                except (OSError, ValueError, KeyError, Refused):
                     continue
                 source = mapping.source.sha256
                 if (source in inputs and source not in seen

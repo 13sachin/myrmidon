@@ -125,7 +125,7 @@ def summarize(
         accepted += [w for w in ev.warnings_acknowledged if w not in accepted]
         attached += [ref for ref in ev.knowledge_refs if ref not in attached]
         for art in ev.outputs:
-            if art.sha256 not in hashes:
+            if art.role != "atom_mapping" and art.sha256 not in hashes:
                 hashes.add(art.sha256)
                 roles[art.role] += 1
 
@@ -481,7 +481,7 @@ def _ws_observation(ctx: ToolContext, summary: str) -> Observation:
         # continue by default; the pointer outlives the work, so the summary says so.
         summary += (f" — nothing running, {done} job(s) done and collected"
                     f"{_since(events)}. Continue here, or study_create a new study?")
-    n_artifacts = len({a.sha256 for ev in events for a in ev.outputs})
+    n_artifacts = len({a.sha256 for ev in events for a in ev.outputs if a.role != "atom_mapping"})
     environment = engine_environment(ctx.engines)
     return Observation(
         ok=True,

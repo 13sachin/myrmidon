@@ -236,6 +236,15 @@ def test_a_changed_mapping_cannot_establish_atom_descent(ws_ctx, mapped_atoms):
     assert atom_descent(ws_ctx.workspace, target.sha256, ORIGIN) == "unresolved"
 
 
+def test_a_sealed_mapping_cannot_establish_atom_descent(ws_ctx, mapped_atoms):
+    from myrmidon.core.lineage import atom_descent
+
+    origin, target, mapping, contract = mapped_atoms
+    _recorded(ws_ctx, "t", [origin, mapping], target, contract=contract)
+    ws_ctx.workspace.restrict_access((mapping.path,), blinded=False)
+    assert atom_descent(ws_ctx.workspace, target.sha256, ORIGIN) == "unresolved"
+
+
 @pytest.fixture
 def parametrised(ws_ctx):
     """A molecule and its restraints, both written by one recorded call."""
