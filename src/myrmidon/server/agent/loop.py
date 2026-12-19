@@ -139,6 +139,41 @@ def stubbed(messages: list[dict], briefs: dict[int, tuple[int, str]], call: int
         out.append({**msg, "content": short})
         n += 1
     return out, n
+
+
+def _unique_lookups(history: list[dict], sent: list[dict]) -> list[dict]:
+    """Keep the latest successful schema lookup per tool in the outgoing history.
+
+    Drop both halves of a redundant call, preserving other calls in the same reply
+    and the complete transcript. Results follow calls in provider order.
+    """
+    seen = set()
+    omit = set()
+    for i in reversed(range(len(history))):
+        message = history[i]
+        calls = message.get("tool_calls") or []
+        keep = []
+        for j, call in enumerate(calls, i + 1):
+            keep.append(call)
+            if (call["function"]["name"] != "catalog_lookup" or j >= len(history)
+                    or history[j].get("tool_call_id") != call["id"]):
+                continue
+            # The original result identifies the lookup even when sent in brief.
+            result = json.loads(history[j]["content"])
+            schema = result.get("data", {}).get("tool_schema")
+            if result.get("ok") and schema:
+                if schema["name"] in seen:
+                    omit.add(j)
+                    keep.pop()
+                seen.add(schema["name"])
+        if len(keep) < len(calls):
+            if keep or message.get("content"):
+                sent[i] = {**message, "tool_calls": keep}
+            else:
+                omit.add(i)
+    return [m for i, m in enumerate(sent) if i not in omit]
+
+
 #: a model request that timed out, or that the server failed (5xx, 429, a dropped
 #: connection), is asked again after each of these waits, growing so an endpoint that stalls
 #: for minutes is outlasted, each drawn at random from its upper half so the sessions an
@@ -751,6 +786,8 @@ class AgentLoop:
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
                            settings={**self.sampling, **forced})
             sent, n_stubbed = stubbed(messages, self._briefs, self._replies + 1)
+            if self._channel:
+                sent = _unique_lookups(messages, sent)
             if n_stubbed:
                 request["stubbed"] = n_stubbed
             # an image a message refers to is read from the study by the model's adapter
@@ -1088,10 +1125,15 @@ class AgentLoop:
             if observation_id:
                 self._watch_observations.append(observation_id)
                 watch_fields["observation_id"] = observation_id
+        # A definition is presentation metadata. Keep it out of persisted study
+        # evidence and attach it intact, including empty and null schema defaults.
+        schema = obs.model_extra.pop("tool_schema", None) if self._channel else None
         dump = obs.model_dump(mode="json", exclude_none=True)
         # a result over the budget is kept whole in the study and sent abbreviated, with
         # the reference that reads it; without a study it is shortened with a note saying so
         payload = prepare_delivery(obs, self.ctx.workspace, RESULT_BUDGET)
+        if schema:
+            payload.setdefault("data", {})["tool_schema"] = schema
         result_text = delivered_text(payload)
         transcript.emit(
             "tool_result",
@@ -1103,7 +1145,7 @@ class AgentLoop:
             wall_s=round(call_s, 3),
             # since the episode started: time from the question to this result
             elapsed_s=round(time.monotonic() - started, 3),
-            result_chars=len(delivered_text(model_view(obs))),  # before abbreviation
+            result_chars=len(result_text) if schema else len(delivered_text(model_view(obs))),
             abbreviated="delivery_notice" in payload,
             # why the registry did not run it; None: it ran
             failure=obs.failure,
@@ -1142,7 +1184,8 @@ class NativeRequest(RoleRequest):
 
     @property
     def first_tools(self) -> tuple[dict, ...]:
-        if self.opening_tool:
+        if self.opening_tool and any(t["function"]["name"] == self.opening_tool["function"]["name"]
+                                     for t in self.tools):
             return (self.opening_tool,)
         return self.tools if self.limits.model_calls > 1 else ()
 
@@ -1162,16 +1205,17 @@ class NativeRunner:
         self.loop.start(instructions, transcript=transcript, messages=history)
 
     def prepare(self, request: RoleRequest) -> NativeRequest:
-        """Apply the conversation's route, opening tool and current schema presentation."""
+        """Bind the conversation's route and opening before the tool session starts."""
         loop = self.loop
         if request.role == "lead":
             loop.phase = request.phase
-        tools = tuple(loop._all_tools())
+            pinned = pinned_spec(loop.ctx.workspace)
+            loop._workflow = workflow(pinned[1].design.kind) if pinned else None
         route = f"{loop.endpoint}/{loop.model}" if loop.endpoint else loop.model
-        bound = replace(request, model_route=route, tools=tools, result_limits={
+        bound = replace(request, model_route=route, result_limits={
             **RESULT_BUDGET.model_dump(), "page_chars": loop.ctx.page_chars})
-        return NativeRequest(**vars(bound), opening_tool=loop._opening_tool(tools),
-                             wall_clock_s=loop.wall_clock_s)
+        opening = loop.opening if loop._opening_due else None
+        return NativeRequest(**vars(bound), opening_tool=opening, wall_clock_s=loop.wall_clock_s)
 
     def run(self, request: NativeRequest, cancel: Event) -> RoleResult:
         loop = self.loop
@@ -1185,9 +1229,10 @@ class NativeRunner:
         loop.assigned_submission = request.assigned_recovery
         if loop.transcript is None:
             loop.start(request.instructions)
-        loop._offered = list(request.tools)
-        if loop._schemas is not None:
-            loop._schemas = loop._offered
+        if request.channel:
+            loop._offered = list(request.tools)
+            if loop._schemas is not None:
+                loop._schemas = loop._offered
         parts = [image_part(a.path, a.media_type, a.sha256) for a in request.attachments]
         before = loop._calls
         loop._channel = request.channel

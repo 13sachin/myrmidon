@@ -242,3 +242,76 @@ def test_native_rejection_identifies_the_person_who_can_approve(ws_ctx, tmp_path
     assert result.binding is None
     response, = [json.loads(m["content"]) for m in runner.loop.messages if m["role"] == "tool"]
     assert not response["ok"] and response["who"] == "researcher"
+
+
+def test_schema_lookup_describes_only_offered_tools_and_cannot_act(ws_ctx):
+    before = list(ws_ctx.workspace.ledger.events())
+    work = task(ws_ctx, "lead")
+    lookup = {"kind": "schema", "query": "decision_record"}
+    with tool_session(ws_ctx, work, Event()) as request:
+        call = request.channel.call
+        tools = {s["function"]["name"]: s["function"] for s in request.tools}
+        assert "schema" in tools["catalog_lookup"]["parameters"]["properties"]["kind"]["enum"]
+        assert "properties" not in tools["decision_record"]["parameters"]
+        assert not call("catalog_lookup", {**lookup, "arguments": CHOICE}).ok
+        description = call("catalog_lookup", lookup)
+        assert description.ok and description.tool_schema == {
+            "name": "decision_record", "description": REGISTRY.get("decision_record").description,
+            "parameters": REGISTRY.params_model("decision_record").model_json_schema()}
+        assert list(ws_ctx.workspace.ledger.events()) == before
+        action = call("decision_record", CHOICE)
+        assert action.ok and request.channel.provenance_ids == [action.provenance_id]
+        assert ws_ctx.workspace.ledger.get(action.provenance_id).tool == "decision_record"
+    with tool_session(ws_ctx, task(ws_ctx, "critic"), Event()) as request:
+        denied = request.channel.call("catalog_lookup", lookup)
+        assert not denied.ok and denied.tool_schema is None
+    assert call("catalog_lookup", lookup).error.code == "ASSIGNMENT_REVOKED"
+    assert REGISTRY.call("catalog_lookup", ws_ctx, lookup).failure == "invalid_params"
+
+
+def test_native_schema_delivery_and_repeated_lookup(ws_ctx, tmp_path):
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+    from pydantic_ai.models.function import FunctionModel
+
+    from myrmidon.server.agent.loop import NativeRunner
+    from myrmidon.server.agent.pydantic_adapter import PydanticCompletion
+    from myrmidon.server.agent.session import build_loop
+
+    before = list(ws_ctx.workspace.ledger.events())
+    lookup = {"kind": "schema", "query": "protocol_write"}
+    replies = iter([
+        [ToolCallPart("protocol_write", {"stages": 42})],
+        [ToolCallPart("catalog_lookup", lookup), ToolCallPart("decision_record", CHOICE)],
+        *[[ToolCallPart("catalog_lookup", lookup)] for _ in range(12)],
+        [TextPart("Done.")],
+    ])
+    sent = []
+
+    def answer(messages, info):
+        sent.append((info.function_tools, [json.loads(p.content)
+                     for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]))
+        return ModelResponse(parts=next(replies))
+
+    runner = NativeRunner(build_loop(
+        ws_ctx, "fake", opening=None, transcript_dir=tmp_path,
+        completion_fn=PydanticCompletion(model=FunctionModel(answer))))
+    work = assignment(ws_ctx, "lead", "setup", "Inspect.", "Read.", study_tokens=100000,
+                      session_tokens=100000, model_calls=18)
+    cancel = Event()
+    with tool_session(ws_ctx, runner.prepare(work), cancel) as request:
+        result = runner.run(request, cancel)
+    assert result.final_text == "Done.", result.error
+    for definitions, _ in sent:
+        assert [(d.name, d.description, d.parameters_json_schema) for d in definitions] == [
+            (f["name"], f["description"], f["parameters"])
+            for f in (s["function"] for s in request.tools)]
+    invalid, = sent[1][1]
+    assert invalid["error"]["code"] == "INVALID_PARAMS"
+    schema = REGISTRY.params_model("protocol_write").model_json_schema()
+    assert invalid["data"]["tool_schema"]["parameters"] == schema
+    for _, results in sent[2:]:
+        assert len(results) == 3
+        detail, = [r for r in results if r["ok"] and not r.get("provenance_id")]
+        assert detail["data"]["tool_schema"]["parameters"] == schema
+    action, = list(ws_ctx.workspace.ledger.events())[len(before):]
+    assert action.tool == "decision_record" and action.ok

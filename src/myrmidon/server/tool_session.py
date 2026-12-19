@@ -1,9 +1,15 @@
 """Serve one unattended tool channel for the duration of a role assignment."""
 
+import re
 from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import replace
 from threading import Event, RLock
+from typing import Literal
 
+from pydantic import BaseModel, ValidationError
+
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.study_spec import workflow
 from myrmidon.core.tool import REGISTRY, ToolContext, lenient
 from myrmidon.core.validation import Precondition
@@ -25,6 +31,33 @@ from myrmidon.tools.profiles import (
 PERSON_ACTIONS = frozenset({"approve", "mandate_approve", "allowance", "allowance_approve",
                             "answer", "inbox_answer"})
 PERSON_ONLY = "Only the researcher can perform this action."
+_FREQUENT = {"catalog_lookup", "skill_lookup", "file_read"}
+_SENTENCE_END = re.compile(r"(?<!e\.g\.)(?<!i\.e\.)(?<=[.!?])\s+")
+
+
+class _SchemaLookup(BaseModel, extra="forbid"):
+    kind: Literal["schema"]
+    query: str
+
+
+def _catalogue(offered: dict[str, dict]) -> tuple[dict, ...]:
+    """Keep the original definitions separate from the runner's mutable copies."""
+    entries = []
+    for name, function in sorted(offered.items()):
+        short = _SENTENCE_END.split(function["description"], maxsplit=1)[0]
+        if name in _FREQUENT or "catalog_lookup" not in offered:
+            parameters = deepcopy(function["parameters"])
+        else:
+            parameters = {"type": "object", "additionalProperties": True}
+        if name == "catalog_lookup":
+            kind = parameters["properties"]["kind"]
+            kind["enum"].append("schema")
+            kind["description"] += (
+                ". For a tool's full description and parameters, use kind=schema "
+                "and query=the exact tool name.")
+        entries.append({"type": "function", "function": {
+            "name": name, "description": short, "parameters": parameters}})
+    return tuple(entries)
 
 
 def register_tools() -> None:
@@ -65,7 +98,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
         owner = workflow(pinned[1].design.kind) if pinned else None
         names = shown(LEAD_PHASE + request.phase, owner)
         tools = [s for s in tools if s["function"]["name"] in names]
-    offered = frozenset(schema["function"]["name"] for schema in tools)
+    offered = {s["function"]["name"]: s["function"] for s in tools}
 
     dispatch = RLock()
     revoked = Event()
@@ -102,6 +135,9 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             active = True
             try:
                 result = invoke(name, args, run)
+                if (result.failure == "invalid_params" and name in offered
+                        and name not in _FREQUENT):
+                    result.tool_schema = deepcopy(offered[name])
                 if result.provenance_id:
                     provenance.append(result.provenance_id)
                 return result
@@ -127,6 +163,15 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
         if (name == "job_cancel" and not watch
                 or watch and args.get("job_id", watch[0]) != watch[0]):
             return refuse(name, args, "Use only the job assigned for this watch.")
+        if name == "catalog_lookup" and args.get("kind") == "schema":
+            try:
+                target = _SchemaLookup.model_validate(args).query
+            except ValidationError as exc:
+                return failed("INVALID_PARAMS", str(exc), failure="invalid_params")
+            if target not in offered:
+                return refuse(name, args, f"{target} is unavailable for this assignment.")
+            return Observation(ok=True, record=False, summary=target,
+                               tool_schema=deepcopy(offered[target]))
         if request.role == "operator" and name in OPERATOR_STAGE_FIELDS:
             lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME)
             try:
@@ -150,7 +195,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     session = replace(ctx, config=config, unattended=True, person=None, recovery=None,
                       page_chars=PAGE_CHARS, tool_scope=scope, actor=request.role)
     try:
-        yield replace(request, tools=request.tools or tuple(tools), channel=Channel(),
+        yield replace(request, tools=_catalogue(offered), channel=Channel(),
                       result_limits=request.result_limits or {"page_chars": session.page_chars})
     finally:
         revoked.set()
