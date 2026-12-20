@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
@@ -483,7 +484,7 @@ def test_native_schema_delivery_and_repeated_lookup(ws_ctx, tmp_path):
 
 def test_unsettled_dispatch_blocks_progress_without_hanging(ws_ctx, monkeypatch):
     from myrmidon.orchestration.conductor import Conductor
-    from myrmidon.orchestration.roles import Journal, RoleResult
+    from myrmidon.orchestration.roles import CANCEL_SECONDS, Journal, RoleResult
 
     entered, release = Event(), Event()
 
@@ -500,13 +501,14 @@ def test_unsettled_dispatch_blocks_progress_without_hanging(ws_ctx, monkeypatch)
                               request.assignment_id)
 
     monkeypatch.setattr(REGISTRY, "result_finalizer", hold)
-    monkeypatch.setattr("myrmidon.server.tool_session.DRAIN_SECONDS", 0.05)
     runner = Runner()
     conductor = Conductor(ws_ctx, journal=Journal(ws_ctx.workspace.state_dir / "lead.jsonl"),
                           bind=lambda r: (runner, r))
     with ThreadPoolExecutor(max_workers=1) as pool:
         try:
+            started = time.monotonic()
             result = conductor._assign(task(ws_ctx, "lead"))
+            assert 2 * CANCEL_SECONDS <= time.monotonic() - started < 3 * CANCEL_SECONDS
             assert (result.outcome, result.reason) == ("failed", "tool_unsettled")
             assert not runner.pending.done()
         finally:

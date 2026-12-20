@@ -14,10 +14,9 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
 from myrmidon.execution.sandbox import Allowlist, wrapped
-from myrmidon.orchestration.roles import RoleRequest, RoleResult
+from myrmidon.orchestration.roles import CANCEL_SECONDS, RoleRequest, RoleResult
 from myrmidon.server.relay import AssignmentMeter, Ceiling, Relay
 
-REAP_SECONDS = 1.0
 POLL_SECONDS = 0.05
 
 
@@ -77,6 +76,8 @@ class SupervisedRunner:
         relay.token = ""
         if invalid.is_set():
             status = "protocol"
+        elif cancel.is_set():
+            status = "INTERRUPTED"
         result = RoleResult("failed", status, None, dict(meter.usage), request.assignment_id)
         if meter.limit:
             return RoleResult("limit", meter.limit, None, result.usage, request.assignment_id)
@@ -135,6 +136,6 @@ class SupervisedRunner:
                 return "INTERRUPTED", b""
             finally:
                 os.close(stop)
-                child.wait(timeout=REAP_SECONDS)
+                child.wait(timeout=CANCEL_SECONDS)
                 child.stdin.close()
                 child.stdout.close()

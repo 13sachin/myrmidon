@@ -155,7 +155,6 @@ class AssignmentMeter:
                  input_bound: Callable[[dict], int]):
         self.request, self.journal, self.cancel = request, journal, cancel
         self.input_bound = input_bound
-        self.lock = threading.Lock()
         self.closed = False
         self.limit = ""
         self.final_text = None
@@ -179,7 +178,7 @@ class AssignmentMeter:
         return list(request.tools)
 
     def close(self) -> None:
-        with self.lock:
+        with self.journal.locked():
             self.closed = True
 
     def reserve(self, data: dict) -> int | None:
@@ -200,9 +199,13 @@ class AssignmentMeter:
         prompt = self.input_bound(data)
         if type(prompt) is not int or prompt < 0:
             raise ValueError
-        with self.lock:
+        with self.journal.locked(durable=True, cancel=self.cancel) as append:
             if self.closed or self.limit:
                 return None
+            from myrmidon.orchestration.conductor import tokens_used
+
+            ceiling = request.study_ceiling
+            spent = tokens_used(self.journal.path.parent)
             previous = self._previous if not self._pending else 0
             held = dict(prompt_tokens=prompt, completion_tokens=output, model_calls=1,
                         new_tokens=max(0, prompt - previous) + output, cached_tokens=0)
@@ -212,6 +215,7 @@ class AssignmentMeter:
                 ("deadline", time.time(), limits.deadline),
                 ("model_calls", total["model_calls"], limits.model_calls),
                 ("study_tokens", billed, limits.study_tokens),
+                ("study_tokens", spent + prompt + output, ceiling),
                 ("session_tokens", total["new_tokens"], limits.session_tokens),
                 ("billed_tokens", billed, request.billed_tokens),
                 ("uncached_tokens", billed - total["cached_tokens"], limits.uncached_tokens),
@@ -223,15 +227,22 @@ class AssignmentMeter:
             if self.cancel.is_set():
                 return None
             call = total["model_calls"]
-            self.journal.emit("relay_reservation", assignment_id=request.assignment_id,
-                              call=call, usage=held)
+            append("relay_reservation", assignment_id=request.assignment_id,
+                   call=call, usage=held)
             self._pending[call] = held, previous
             self.usage.update(held)
             self.final_text = None
+
+        # The hold is durable. A stop during the append or notification wins.
+        with self.journal.locked():
+            if limits.deadline is not None and time.time() >= limits.deadline:
+                self.limit = "deadline"
+            if self.closed or self.limit or self.cancel.is_set():
+                return None
             return call
 
     def settle(self, call: int, status: int, said: dict, answer: str | None) -> None:
-        with self.lock:
+        with self.journal.locked(durable=True, cancel=self.cancel) as append:
             if self.closed:
                 return
             held, previous = self._pending.pop(call)
@@ -246,9 +257,9 @@ class AssignmentMeter:
                               cached_tokens=cached if type(cached) is int and
                               0 <= cached <= prompt else 0, model_calls=1,
                               new_tokens=max(0, prompt - previous) + output)
-            self.journal.emit("relay_settlement", assignment_id=self.request.assignment_id,
-                              call=call, status=status, measured=measured, cached_tokens=cached,
-                              usage=charge)
+            append("relay_settlement", assignment_id=self.request.assignment_id,
+                   call=call, status=status, measured=measured, cached_tokens=cached,
+                   usage=charge)
             self.usage.subtract(held)
             self.usage.update(charge)
             if call == self.usage["model_calls"]:

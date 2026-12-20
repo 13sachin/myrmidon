@@ -1,13 +1,15 @@
 """The inputs and terminal result of one workflow assignment."""
 
+import fcntl
 import json
+import os
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from typing import Literal, Protocol
 
 from myrmidon.core.observation import Observation
@@ -75,6 +77,7 @@ class RoleRequest:
     review_digest: str = ""
     transcript_ref: str | None = None
     journal: "Journal | None" = None
+    study_ceiling: int | None = None
 
     @property
     def binding(self) -> dict:
@@ -137,16 +140,37 @@ class Journal:
         self.path = path
         self.listener = None
 
-    def emit(self, kind: str, **payload) -> None:
-        record = {
-            "ts": datetime.now(UTC).isoformat(timespec="seconds"),
-            "kind": kind,
-            **payload,
-        }
+    @contextmanager
+    def locked(self, *, durable=False, cancel: Event | None = None):
+        """Serialize the balance read and append. Notify observers only after unlocking."""
+        records = []
         with self.path.open("a") as fh:
-            fh.write(json.dumps(record, default=str, sort_keys=True) + "\n")
+            fcntl.flock(fh, fcntl.LOCK_EX)
+
+            def append(kind: str, **payload):
+                record = {"ts": datetime.now(UTC).isoformat(timespec="seconds"),
+                          "kind": kind, **payload}
+                fh.write(json.dumps(record, default=str, sort_keys=True) + "\n")
+                if durable:
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                records.append(record)
+
+            yield append
         if self.listener is not None:
-            self.listener(record)
+            for record in records:
+                if cancel is None:
+                    self.listener(record)
+                    continue
+                # A listener can itself request a stop and then block indefinitely.
+                observer = Thread(target=self.listener, args=(record,), daemon=True)
+                observer.start()
+                while observer.is_alive() and not cancel.is_set():
+                    observer.join(0.01)
+
+    def emit(self, kind: str, **payload) -> None:
+        with self.locked() as append:
+            append(kind, **payload)
 
     def events(self) -> list[dict]:
         if not self.path.exists():
@@ -160,6 +184,7 @@ class Journal:
         return out
 
 
+CANCEL_SECONDS = 1.0
 ROLE_SECONDS = 3600
 OPERATOR_SECONDS = 900
 OPERATOR_TOKEN_LIMIT = 250_000

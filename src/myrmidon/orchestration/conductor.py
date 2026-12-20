@@ -958,7 +958,8 @@ class Conductor:
             # Only the lead has a separate billed cap. Other roles draw on the study balance.
             if request.billed_tokens is None:
                 request = replace(request, billed_tokens=request.limits.study_tokens)
-            request = replace(self._remaining(request), journal=self.journal)
+            request = replace(self._remaining(request), journal=self.journal,
+                              study_ceiling=self.ctx.config.session.max_tokens)
             runner, request = self.bind(request)
             return self._dispatch(runner, request, cancel, recovery)
         finally:

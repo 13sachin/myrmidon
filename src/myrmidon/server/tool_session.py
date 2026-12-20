@@ -28,7 +28,6 @@ from myrmidon.tools.profiles import (
     tool_schemas,
 )
 
-DRAIN_SECONDS = 2.0
 PERSON_ACTIONS = frozenset({"approve", "mandate_approve", "allowance", "allowance_approve",
                             "answer", "inbox_answer"})
 PERSON_ONLY = "Only the researcher can perform this action."
@@ -279,6 +278,6 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     finally:
         revoked.set()
         # An admitted action may already have committed. Never replay it on a timeout.
-        if dispatch.acquire(timeout=DRAIN_SECONDS):
+        if dispatch.acquire(timeout=2 * roles.CANCEL_SECONDS):
             channel.settled = True
             dispatch.release()

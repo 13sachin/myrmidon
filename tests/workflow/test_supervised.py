@@ -19,7 +19,7 @@ from myrmidon.cli.agent import _workflow_counts
 from myrmidon.core.workspace import Workspace
 from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.orchestration.conductor import Conductor, assignment, conduct, read_role_results
-from myrmidon.orchestration.roles import Journal
+from myrmidon.orchestration.roles import CANCEL_SECONDS, Journal
 from myrmidon.server.supervisor import SupervisedRunner
 
 study = recorded.study
@@ -127,8 +127,8 @@ def test_stop_reaps_a_hung_conversation(ws_ctx, model):
     assert model[3].wait(5)
     started = time.monotonic()
     conductor.cancel()
-    thread.join(2)
-    assert time.monotonic() - started < 2 and not thread.is_alive()
+    thread.join(CANCEL_SECONDS)
+    assert time.monotonic() - started < CANCEL_SECONDS and not thread.is_alive()
     assert (results[0].outcome, results[0].reason) == ("failed", "INTERRUPTED")
     for pid in json.loads(model[1][0]["messages"][-1]["content"])["pids"]:
         with pytest.raises(ProcessLookupError):
@@ -252,3 +252,63 @@ def test_runtime_cannot_include_the_study(ws_ctx, model):
     external.runtime += (ws_ctx.workspace.root.parent,)
     result = run_one(ws_ctx, external)
     assert (result.outcome, result.reason, model[1]) == ("failed", "runtime_scope", [])
+
+
+def test_last_study_reservation_is_atomic_across_processes(ws_ctx, model):
+    import multiprocessing
+
+    from myrmidon.orchestration.conductor import tokens_used
+
+    processes = multiprocessing.get_context("fork")
+    ready = processes.Barrier(2, timeout=10)
+    ws_ctx.config.session.max_tokens = 150
+
+    def compete():
+        external = runner(model, "normal")
+
+        def bound(data):
+            ready.wait()
+            return 100
+
+        external.input_bound = bound
+        run_one(ws_ctx, external, study_tokens=150)
+
+    contenders = [processes.Process(target=compete) for _ in range(2)]
+    for child in contenders:
+        child.start()
+    for child in contenders:
+        child.join(15)
+        assert child.exitcode == 0
+    assert (len(model[1]), tokens_used(ws_ctx.workspace.state_dir / "transcripts")) == (1, 150)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "deadline"])
+def test_stop_during_reservation_prevents_forward(ws_ctx, model, stop):
+    external = runner(model, "normal")
+    journal = Journal(ws_ctx.workspace.state_dir / "transcripts/lead.jsonl")
+    conductor = Conductor(ws_ctx, journal=journal, bind=lambda r: (external, r))
+    task = assignment(ws_ctx, "lead", "setup", "", "", session_tokens=500,
+                      study_tokens=1000, model_calls=3)
+    if stop == "deadline":
+        task = replace(task, limits=replace(task.limits, deadline=time.time() + 1))
+    stopped = []
+    finished = Event()
+
+    def listen(event):
+        if event["kind"] == "relay_reservation":
+            if stop == "cancel":
+                stopped.append(time.monotonic())
+                conductor.cancel()
+                time.sleep(3.2)
+            else:
+                time.sleep(max(0, task.limits.deadline - time.time()) + 0.1)
+            finished.set()
+
+    journal.listener = listen
+    result = conductor._assign(task)
+    elapsed = time.monotonic() - stopped[0] if stopped else 0
+    assert finished.wait(5)
+    assert not model[3].wait(0.2)
+    assert elapsed < CANCEL_SECONDS
+    assert (result.calls, result.tokens) == (1, 150)
+    assert result.reason == ("deadline" if stop == "deadline" else "INTERRUPTED")

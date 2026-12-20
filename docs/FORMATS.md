@@ -455,7 +455,10 @@ source of native charges, including interrupted requests. The totals in
 `role_result` do not incur a second charge.
 
 For a supervised role, the assignment ID references its relay records in the journal.
-Each attempt counts once, including retries. A successful response must finish
+The study journal is locked from reading the balance through flushing the
+reservation to disk. A cancellation or deadline before dispatch leaves that
+reservation charged. Each attempt counts once, including retries.
+A successful response must finish
 with a stop or tool call and a stream must also deliver `[DONE]`. Both token
 counts must be positive integers and agree with any reported total. Valid
 usage replaces the reservation even when it exceeds the amount held.
