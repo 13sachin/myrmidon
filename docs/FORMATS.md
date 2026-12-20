@@ -442,7 +442,7 @@ allowance records keep their meanings. Older transcripts resume in place.
 
 | Additional event | When written | Contents |
 | --- | --- | --- |
-| `role_assignment` | Before the role runs | Unique `assignment_id`, role, phase, checkpoint, round, model route, limits, billed allowance, job, watch event, recovery submission, stage, attachment digests, review digest, mandate digest and the ledger position for a review |
+| `role_assignment` | Before the role runs | Unique `assignment_id`, role, phase, checkpoint, round, model route, limits, billed allowance, job, watch event, recovery submission, stage, attachment digests, review digest, mandate digest, disposable `runtime_dir` and the ledger position for a review |
 | `relay_reservation` | Before forwarding an inference | `assignment_id`, one-based `call` and reserved `usage` |
 | `relay_settlement` | When that attempt ends | Same identifiers, HTTP `status` (0 if unavailable), `measured`, reported `cached_tokens` (null if unknown) and charged `usage` |
 | `role_result` | After reconciling usage and before changing phase | Matching `assignment_id`, role, provenance references and a `result` with outcome, reason, final text, usage, transcript reference and any error or wait details |
@@ -464,8 +464,8 @@ billing. Interrupted work must fit the remaining local allowances on restart.
 The study journal is locked from reading the balance through flushing the
 reservation to disk. A cancellation or deadline before dispatch leaves that
 reservation charged. Each attempt counts once, including retries.
-A successful response must finish
-with a stop or tool call and a stream must also deliver `[DONE]`. Both token
+A successful response must finish with a stop or tool call and a stream must
+also deliver `[DONE]`. Both token
 counts must be positive integers and agree with any reported total. Valid
 usage replaces the reservation even when it exceeds the amount held.
 An outstanding or unmeasured attempt retains the full input bound and output cap
@@ -489,6 +489,11 @@ the route and the provider must enforce its completion cap.
 Standard output holds a single JSON result with `outcome`, `reason` and
 `final_text`. The host checks a completed answer against the relay and supplies
 the usage and transcript reference itself. Cancellation is polled every 50 ms.
-The supervisor allows one second for the process tree to be killed and reaped.
+The supervisor allows one second to reap the process tree, close both sockets
+and the provider connection, and stop the relay. It removes the working
+directory and policy file even on failure. If the supervisor itself is killed,
+the kernel closes its sockets and the reaper stops the client and descendants.
+Recovery removes the unfinished assignment's `runtime_dir` including the work
+directory and policy file before another runner starts.
 The tool session separately waits up to two seconds for an admitted action.
 If it remains unsettled, the workflow stops and blocks automatic replay.

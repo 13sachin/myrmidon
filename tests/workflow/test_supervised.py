@@ -40,6 +40,9 @@ def model():
             requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             received.set()
             message = replies.pop(0) if replies else {"content": "Done."}
+            if callable(message):
+                message(self.connection)
+                return
             reason = "tool_calls" if "tool_calls" in message else "stop"
             result = {"choices": [{"message": {"role": "assistant", **message},
                                    "finish_reason": reason}],
@@ -371,3 +374,79 @@ def test_native_tool_choice_fallback_requires_another_reservation(ws_ctx, monkey
                             max_turns=1, lead_completion_fn=PydanticCompletion(model=object()))
     native.run(recorded.QUESTION)
     assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("ending", ["cancel", "exception", "kill"])
+def test_supervisor_cleanup_during_inference(ws_ctx, model, monkeypatch, tmp_path, ending):
+    import multiprocessing
+    import subprocess
+    import tempfile
+
+    from myrmidon.server import supervisor
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    disconnected = Event()
+    workers = []
+
+    def blocked(connection):
+        connection.settimeout(8)
+        if not connection.recv(1):
+            disconnected.set()
+
+    def track(**kwargs):
+        worker = Thread(**kwargs)
+        workers.append(worker)
+        return worker
+
+    monkeypatch.setattr(supervisor, "Thread", track)
+    model[2].append(blocked)
+    external = runner(model, "normal")
+    journal = Journal(ws_ctx.workspace.state_dir / "transcripts/lead.jsonl")
+    conductor = Conductor(ws_ctx, journal=journal, bind=lambda r: (external, r))
+    task = assignment(ws_ctx, "lead", "setup", "", "", session_tokens=500,
+                      study_tokens=1000, model_calls=1)
+    if ending == "exception":
+        communicate = subprocess.Popen.communicate
+
+        def fail(child, *args, **kwargs):
+            if model[3].is_set():
+                raise RuntimeError("supervision failed")
+            return communicate(child, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", fail)
+
+    if ending == "kill":
+        child = multiprocessing.get_context("fork").Process(target=conductor._assign, args=(task,))
+        child.start()
+        try:
+            assert model[3].wait(5)
+        finally:
+            child.kill()
+            child.join(5)
+        assert not child.is_alive()
+        conduct(ws_ctx, recorded.QUESTION, runner=external, resume=True)
+        assert read_role_results(ws_ctx.workspace)[-1].reason == "model_calls"
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(conductor._assign, task)
+            assert model[3].wait(5)
+            if ending == "cancel":
+                conductor.cancel()
+            stopped = result.result(timeout=CANCEL_SECONDS)
+            assert stopped.outcome == "failed" and stopped.reason
+            assert not any(worker.is_alive() for worker in workers)
+
+    assert disconnected.wait(CANCEL_SECONDS)
+    report = json.loads(model[1][0]["messages"][-1]["content"])
+    root = Path(report["cwd"]).parent
+    assert not root.exists()
+    for pid in report["pids"]:
+        until = time.monotonic() + CANCEL_SECONDS
+        while Path(f"/proc/{pid}").exists() and time.monotonic() < until:
+            time.sleep(0.01)
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    result = read_role_results(ws_ctx.workspace)[0]
+    assert (result.outcome, result.calls, result.tokens) == ("failed", 1, 150)

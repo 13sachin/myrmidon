@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -974,6 +975,7 @@ class Conductor:
         self.journal.emit(
             "role_assignment", **binding, transcript_ref=request.transcript_ref,
             model_route=request.model_route, limits=asdict(request.limits),
+            runtime_dir=str(request.runtime_dir),
             billed_tokens=request.billed_tokens, assigned_job=request.assigned_job,
             watch_event_id=request.watch_event["event_id"] if request.watch_event else None,
             assigned_recovery=request.assigned_recovery, stage=request.assigned_stage,
@@ -1083,6 +1085,12 @@ class Conductor:
                                       response)
                 return response
             return
+        # A killed supervisor cannot run its exit stack. Remove only this
+        # assignment's disposable files, even if the next runner has changed.
+        if directory := pending.get("runtime_dir"):
+            root = Path(directory)
+            if root.name == f"myrmidon-{key}" and root.exists():
+                shutil.rmtree(root)
         ws = self.ctx.workspace
         changes = list(ws.ledger.events())[pending["ledger_size"]:] if ws else []
         store = pipeline.existing_jobstore(ws) if ws else None

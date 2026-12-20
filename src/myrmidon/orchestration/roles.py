@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from tempfile import gettempdir
 from threading import Event, Thread
 from typing import Literal, Protocol
 
@@ -79,6 +80,10 @@ class RoleRequest:
     journal: "Journal | None" = None
     study_ceiling: int | None = None
     continued: bool = False
+
+    @property
+    def runtime_dir(self) -> Path:
+        return Path(gettempdir()) / f"myrmidon-{self.assignment_id}"
 
     @property
     def binding(self) -> dict:

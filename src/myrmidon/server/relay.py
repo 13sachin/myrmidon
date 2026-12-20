@@ -59,6 +59,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import sqlite3
 import stat
 import sys
@@ -162,6 +163,7 @@ class AssignmentMeter:
                              new_tokens=0, model_calls=0)
         self._previous = 0
         self._pending = {}
+        self._upstreams: set[socket.socket] = set()
         content = [{"type": "text", "text": request.task}]
         for attachment in request.attachments:
             encoded = base64.b64encode(attachment.content).decode()
@@ -177,9 +179,24 @@ class AssignmentMeter:
             return [t for t in request.tools if t["function"]["name"] == "skill_lookup"]
         return list(request.tools)
 
+    def trace(self, event: str, info: dict) -> None:
+        """Track the socket before waiting for headers, including after TLS wrapping."""
+        if event not in ("connection.connect_tcp.complete", "connection.start_tls.complete"):
+            return
+        connection = info["return_value"].get_extra_info("socket")
+        with self.journal.locked():
+            if self.closed or self.cancel.is_set():
+                connection.shutdown(socket.SHUT_RDWR)
+            else:
+                self._upstreams.add(connection)
+
     def close(self) -> None:
         with self.journal.locked():
             self.closed = True
+            for connection in self._upstreams:
+                with contextlib.suppress(OSError):
+                    connection.shutdown(socket.SHUT_RDWR)
+            self._upstreams.clear()
 
     def reserve(self, data: dict) -> int | None:
         """Validate Chat Completions and reserve against all balances under one lock."""
@@ -995,6 +1012,7 @@ class _Handler(BaseHTTPRequestHandler):
                 headers["ChatGPT-Account-Id"] = self.relay.account_id
         headers.update({"x-api-key": secret} if api == _ANTHROPIC and not self.relay.subscription
                        else {"Authorization": f"Bearer {secret}"})
+        extensions = {"trace": self.relay.meter.trace} if self.relay.meter else None
         status, said = 0, {}
         credential, suffix = secret.encode(), b""
         try:
@@ -1002,7 +1020,8 @@ class _Handler(BaseHTTPRequestHandler):
                 _private_request(),
                 httpx.Client(transport=self.relay.transport, trust_env=self.relay.meter is None,
                              timeout=httpx.Timeout(**self.relay.upstream_timeout)) as client,
-                client.stream(self.command, url, headers=headers, content=body) as answer,
+                client.stream(self.command, url, headers=headers, content=body,
+                              extensions=extensions) as answer,
             ):
                 self.send_response(answer.status_code)
                 for key, value in answer.headers.items():

@@ -10,12 +10,11 @@ import time
 from collections.abc import Callable, Sequence
 from contextlib import ExitStack, suppress
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
 from myrmidon.execution.sandbox import Allowlist, wrapped
 from myrmidon.orchestration.roles import CANCEL_SECONDS, RoleRequest, RoleResult
-from myrmidon.server.relay import AssignmentMeter, Ceiling, Relay
+from myrmidon.server.relay import AssignmentMeter, Ceiling, Relay, _remove_state
 
 POLL_SECONDS = 0.05
 
@@ -61,19 +60,37 @@ class SupervisedRunner:
         relay = Relay({"assigned": self.base}, {"assigned": self.key}, token, "",
                       Ceiling(0, 0), meter=meter)
         invalid = Event()
-        with ExitStack() as stack:
-            peers = []
-            for serve in (lambda sock: _tools(sock, meter),
-                          lambda sock: relay.handler()(sock, ("localhost", 0), None)):
-                host, peer = socket.socketpair()
-                peers.append(stack.enter_context(peer).fileno())
-                Thread(target=_serve, args=(host, serve, invalid, cancel), daemon=True).start()
-            stack.callback(meter.close)
-            try:
-                status, output = self._launch(request, cancel, peers, token)
-            except OSError:
-                status, output = "launch", b""
-        relay.token = ""
+        workers = []
+        until = None
+
+        def stop():
+            nonlocal until
+            if until is None:
+                until = time.monotonic() + CANCEL_SECONDS - POLL_SECONDS
+                relay.token = ""
+                meter.close()
+            return max(0, until - time.monotonic())
+
+        try:
+            with ExitStack() as stack:
+                peers = []
+                for serve in (lambda sock: _tools(sock, meter),
+                              lambda sock: relay.handler()(sock, ("localhost", 0), None)):
+                    host, peer = socket.socketpair()
+                    stack.enter_context(host)
+                    peers.append(stack.enter_context(peer).fileno())
+                    worker = Thread(target=_serve, args=(host, serve, invalid, cancel), daemon=True)
+                    worker.start()
+                    workers.append(worker)
+                status, output = self._launch(request, cancel, peers, token, stop)
+        except OSError:
+            status, output = "launch", b""
+        except Exception as exc:
+            status, output = f"supervisor: {type(exc).__name__}", b""
+        finally:
+            stop()
+            for worker in reversed(workers):
+                worker.join(stop())
         if invalid.is_set():
             status = "protocol"
         elif cancel.is_set():
@@ -97,9 +114,11 @@ class SupervisedRunner:
             return RoleResult("failed", "protocol", None, result.usage, request.assignment_id)
         return RoleResult(outcome, reason, text, result.usage, request.assignment_id)
 
-    def _launch(self, request, cancel, peers, token):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
+    def _launch(self, request, cancel, peers, token, stop):
+        with ExitStack() as stack:
+            root = request.runtime_dir
+            root.mkdir(mode=0o700)
+            stack.callback(_remove_state, root)
             cwd = root / "work"
             cwd.mkdir()
             read = (Path(self.argv[0]), Path("/usr/bin/env"), Path("/lib"), Path("/lib64"),
@@ -110,7 +129,7 @@ class SupervisedRunner:
             policy = root / "policy"
             policy.write_text(Allowlist(read=read, write=(cwd,)).to_json())
             command = wrapped(self.argv, str(policy), {"HOME": str(cwd), "TMPDIR": str(cwd)})
-            control, stop = os.pipe()
+            control, signal = os.pipe()
             reaper = Path(__file__).with_name("_reaper.py")
             try:
                 child = subprocess.Popen(
@@ -118,13 +137,16 @@ class SupervisedRunner:
                     start_new_session=True, env={}, cwd=cwd, pass_fds=(control, *peers),
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             except BaseException:
-                os.close(stop)
+                os.close(signal)
                 raise
             finally:
                 os.close(control)
-            payload = json.dumps({"tools": peers[0], "relay": peers[1], "token": token}).encode()
-            until = time.monotonic() + self.timeout
+            stack.callback(child.stdout.close)
+            stack.callback(child.stdin.close)
             try:
+                payload = json.dumps({"tools": peers[0], "relay": peers[1],
+                                      "token": token}).encode()
+                until = time.monotonic() + self.timeout
                 while not cancel.is_set():
                     if time.monotonic() >= until:
                         return "timeout", b""
@@ -135,7 +157,5 @@ class SupervisedRunner:
                         payload = None
                 return "INTERRUPTED", b""
             finally:
-                os.close(stop)
-                child.wait(timeout=CANCEL_SECONDS)
-                child.stdin.close()
-                child.stdout.close()
+                os.close(signal)
+                child.wait(timeout=stop())
