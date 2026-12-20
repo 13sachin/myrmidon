@@ -961,6 +961,11 @@ def show_study(ctx, request: StudyStatusRequest) -> Observation:
                        console=board.model_dump(mode="json"))
 
 
+ATOM_NAMES = ("Use A:GLY10.CA for a selected atom, protein A:10 CA for a built residue, "
+              "or topology molecule#copy atom, e.g. LIG#1 C1, SOL#1 OW or NA#1 NA. "
+              "Copies start at 1.")
+
+
 class LedgerQueryRequest(BaseModel):
     what: Literal["findings", "review", "runs", "decisions", "digest", "atom_origin"] = Field(
         description="findings: those the stages' collections and inspections recorded, open "
@@ -976,7 +981,7 @@ class LedgerQueryRequest(BaseModel):
     event: str = Field(default="", description="selection, build or extraction event (atom_origin)")
     output: str = Field(default="", description="structure or geometry on that event (atom_origin)")
     run: str = Field(default="", description="stage@root submission instead of event and output")
-    atom: str = Field(default="", description="selected A:GLY10.CA or built protein A:10 CA")
+    atom: str = Field(default="", description=ATOM_NAMES)
 
 
 def _mapped_output(ws, policy, event, layout, output):
@@ -997,8 +1002,8 @@ def _mapped_output(ws, policy, event, layout, output):
     return mapping, target, ref
 
 
-def _build_ordinal(ws, policy, event, ref, mapping, atom, digest: str) -> int | None:
-    """Check the sealed layout for a name or an ordinal passed back by a later copy."""
+def _build_manifest(ws, policy, event, ref, mapping, digest: str):
+    """Check the sealed layout and both endpoints before resolving a row."""
     from myrmidon.core.artifacts import sha256_cached
     from myrmidon.core.manifest import FileRead, mapped_manifest
     from myrmidon.core.simulation import PINNED_DIR
@@ -1015,7 +1020,7 @@ def _build_ordinal(ws, policy, event, ref, mapping, atom, digest: str) -> int | 
         return None
     if FileRead(role=ref.role, path=ref.path, sha256=ref.sha256) not in manifest.atom_mappings:
         return None
-    return _ordinal(manifest, atom)
+    return manifest
 
 
 def _ordinal(manifest, atom) -> int | None:
@@ -1024,7 +1029,21 @@ def _ordinal(manifest, atom) -> int | None:
 
     if isinstance(atom, list):
         return atom[0] if len(atom) == 1 and manifest.atom(atom[0]) else None
-    found = resolve(manifest, NamedAtom.model_validate(atom).selection())
+    try:
+        named = NamedAtom.model_validate(atom)
+    except ValidationError:
+        return None
+    deposit = manifest.correspondence.get("deposit")
+    if ":" in named.residue and deposit and deposit.status == "absent":
+        # Without a deposit, a chain explicitly named in the topology qualifies
+        # the structure's own residue numbers.
+        chain, _, number = named.residue.partition(":")
+        matches = [c.id for c in manifest.components
+                   if c.kind == named.of and c.chain == chain and chain]
+        if len(matches) != 1 or not number.isdigit():
+            return None
+        named = named.model_copy(update={"of": matches[0], "residue": number})
+    found = resolve(manifest, named.selection())
     if isinstance(found, SelectionFinding):
         return None
     rows = found.atoms()
@@ -1113,23 +1132,39 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     target = (not request.event and not request.output if request.run
               else request.event and request.output)
     if not request.atom or not target:
-        return failed("INVALID_PARAMS", "give an atom with a run or with an event and output")
+        return failed("INVALID_PARAMS", "give an atom with a run or with an event and output",
+                      hint=ATOM_NAMES)
     ws = ctx.workspace
     policy = SessionPolicy.of(ctx)
     policy.artifact(str(ws.ledger.path))
     evidence = []
 
-    def answer(status="unknown", origins=()):
+    def answer(status, origins=(), **details):
         return Observation(ok=True, record=False, summary=f"Atom origin {status}", status=status,
-                           origins=list(origins), evidence=evidence)
+                           origins=list(origins), evidence=evidence, **details)
+
+    def unknown(reason):
+        if not evidence:
+            evidence.append(dict(event=request.event, operation=query_ledger.step.name))
+        return answer("unknown", reason=reason)
+
+    def supplied(source, rows):
+        if not topology or any(sha256_cached(policy.artifact(a.path)) != a.sha256
+                               for a in topology):
+            return unknown("The supplied topology or an include could not be verified.")
+        return answer("exact" if len(rows) == 1 else "ambiguous",
+                      [dict(supplied=True, sha256=source.sha256, row=i) for i in rows])
+
+    unresolved = "The name does not identify one atom. " + ATOM_NAMES
 
     name, atom = request.output, request.atom
     digest = ""
+    topology = []
     try:
         if request.run:
             build = _run_build(ws, policy, request.run, evidence)
             if not build:
-                return answer()
+                return unknown("The run could not be linked to a verified preparation and build.")
             event, name, digest, _ = build
         else:
             event = ws.ledger.get(request.event)
@@ -1143,57 +1178,61 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             output = next((a for a in event.outputs if a.path == name
                            and a.role in ("structure", "geometry")), None)
             if not layout or not output or output.sha256 != layout.get("sha256"):
-                return answer()
+                return unknown("The event has no matching output and atom layout.")
             if sha256_cached(after) != output.sha256:
-                return answer()
+                return unknown("The output digest differs from the recorded digest.")
             hop["sha256"] = output.sha256
             if layout.get("relation") == "preserves":
                 source = next((a for a in event.inputs if a.role == "structure"
                                and a.path == layout.get("source")
                                and a.sha256 == layout.get("source_sha256")), None)
                 if source is None or sha256_cached(policy.artifact(source.path)) != source.sha256:
-                    return answer()
+                    return unknown("The preserved input or its digest could not be verified.")
                 hop["source"] = name = source.path
+                if layout.get("supplied") and isinstance(atom, list):
+                    return supplied(source, atom)
                 parent = ws.ledger.producer(source, before=event.event_id)
                 event = ws.ledger.get(parent) if parent else None
                 continue
             if layout.get("relation") != "mapped":
-                return answer()
+                return unknown("The operation recorded no atom correspondence for this output.")
             held = _mapped_output(ws, policy, event, layout, output)
             if held is None:
-                return answer()
+                return unknown("The atom map does not match the recorded producer and output.")
             mapping, target, ref = held
             hop["sha256"] = ref.sha256
             if event.tool == select_snapshots.step.name:
                 build = _run_build(ws, policy, event.params.get("run", ""), evidence,
                                    snapshot=event, mapping=mapping)
                 if not build:
-                    return answer()
+                    return unknown("The snapshot could not be linked to a verified run.")
                 event, name, digest, compiled = build
                 source = _ordinal(compiled, atom)
-                if not source or compiled.n_atoms != mapping.source_atoms:
-                    return answer()
+                if not source:
+                    return unknown(unresolved)
+                if compiled.n_atoms != mapping.source_atoms:
+                    return unknown("The snapshot and run have different atom counts.")
                 ordinal = target.permuted_ordinal(source)
                 if not ordinal or target.sources(ordinal) != [source]:
-                    return answer()
+                    return unknown("The recorded permutation does not identify one source row.")
                 hop.update(ordinal=ordinal, source=mapping.source.path, source_ordinal=source)
                 atom = [source]
                 continue
             if event.tool == select_structure.step.name:
                 if mapping.source not in event.inputs:
-                    return answer()
+                    return unknown("The selection source is missing from the recorded inputs.")
                 before = policy.artifact(mapping.source.path)
                 if sha256_cached(before) != mapping.source.sha256:
-                    return answer()
+                    return unknown("The selection source digest has changed.")
                 ordinals = selected_ordinals(after, target, atom)
                 if not ordinals:
-                    return answer()
+                    return unknown(unresolved)
                 supported = [target.sources(i) for i in ordinals]
                 if supported == [[]]:
                     return answer("created", [dict(event=event.event_id, output=name,
                                                    ordinal=ordinals[0])])
                 if not all(supported):
-                    return answer()
+                    return unknown("The selection has no complete correspondence for these rows.")
                 rows = [row for group in supported for row in group]
                 earlier = takewhile(lambda ev, stop=event.event_id: ev.event_id != stop,
                                     ws.ledger.events())
@@ -1204,32 +1243,36 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                     break
                 if (len(writers) != 1 or writers[0].event_id != mapping.source_event
                         or mapping.source not in writers[0].outputs):
-                    return answer()
+                    return unknown("The selection source has no unique matching producer.")
                 hop["source"] = name = mapping.source.path
                 event, atom = writers[0], rows
                 continue
-            ordinal = _build_ordinal(ws, policy, event, ref, mapping, atom, digest)
+            manifest = _build_manifest(ws, policy, event, ref, mapping, digest)
+            if manifest is None:
+                return unknown("The system layout or its recorded files could not be verified.")
+            ordinal = _ordinal(manifest, atom)
             if ordinal is None:
-                return answer()
+                return unknown(unresolved if isinstance(atom, str) else
+                               "The source rows do not resolve to one atom in this layout.")
             hop["ordinal"] = ordinal
             if target.copy_of:
                 if target.copy_of not in event.outputs or target.copy_of.sha256 != output.sha256:
-                    return answer()
+                    return unknown("The recorded copy does not match its original.")
                 hop["source"] = name = target.copy_of.path
                 hop["source_ordinal"] = ordinal
                 atom = [ordinal]
                 continue
             rows = target.sources(ordinal)
             if rows is None:
-                return answer()
+                return unknown("The map has no correspondence for this row.")
             block = target.block(ordinal)
             parent = block.parent if block and block.parent else mapping
             source = parent.source
             internal = parent.source_event == event.event_id
             if source not in (event.outputs if internal else event.inputs):
-                return answer()
+                return unknown("The map source is missing from the recorded artifacts.")
             if sha256_cached(policy.artifact(source.path)) != source.sha256:
-                return answer()
+                return unknown("The source digest has changed.")
             if not rows:
                 if ordinal in target.replacements:
                     hop["replaces"] = dict(source=source.path, span=target.replacements[ordinal])
@@ -1243,21 +1286,28 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             if not internal or not any(t.target == source for t in mapping.targets):
                 digest = ""
             if not internal:
+                # A preceding order-preserving operation can predate the first
+                # pairing with a topology. Keep that pair across those copies.
+                topology = [a for a in event.inputs if a.role in ("topology", "topology.include")]
+                if parent.supplied and not parent.source_event:
+                    return supplied(source, rows)
                 if not parent.source_event:
-                    return answer()
+                    return unknown("No supplied origin or unique producer was recorded.")
                 event = ws.ledger.get(parent.source_event)
                 written = source.model_copy(update={"role": "structure"})
                 if not event or written not in event.outputs:
-                    return answer()
+                    return unknown("The recorded producer did not write this source.")
         else:
             if not evidence:
                 evidence.append(dict(event=request.event,
                                      operation=event.tool if event else query_ledger.step.name))
-            return answer()
-    except (OSError, ValueError):
-        return answer()
+            return unknown("The producing event is missing, unsuccessful or repeated.")
+    except OSError:
+        return unknown("A recorded file could not be read.")
+    except ValueError:
+        return unknown("The recorded correspondence is invalid or its digest has changed.")
     if not origins:
-        return answer()
+        return unknown("The source rows could not be verified in the deposit.")
     return answer("exact" if len(origins) == 1 else "ambiguous", origins)
 
 

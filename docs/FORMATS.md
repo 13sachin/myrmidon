@@ -148,7 +148,17 @@ saw nothing new), which is not worth a line. A refused call is an event too.
 
 An artifact is an object with fields `path` (relative to the study when it is inside it,
 else absolute), `role` (`structure`, `topology`, `mdp`, `tpr`, `trajectory`, `log`, ...),
-`sha256` and `size_bytes`.
+`sha256` and `size_bytes`. An `atom_mapping` output may also record `check_seconds`,
+the elapsed time to read, hash and validate the completed map when recording the event.
+One map can cover several output layouts. They share that measurement.
+
+A mapped layout names a hashed `*.atoms.json` file. Its `source` and any range's
+`parent.source` are artifacts. A source may carry `source_event` for a recorded producer
+or `supplied: true` for a starting structure checked against its topology. A
+`preserves` layout can also mark its input `supplied: true` when boxing precedes the
+first pairing with a topology. A supplied origin identifies the file by SHA-256 and
+counts atom rows from 1. It says nothing about earlier history. A missing producer
+alone does not establish a supplied origin.
 
 **An approval** is an event with `tool` `mandate_approve` (above, under the mandate).
 
@@ -169,10 +179,18 @@ file it lists hashes the same under the same context and producer, else written 
 | `n_atoms` | the atoms the topology lays out |
 | `templates` | molecule -> its atoms `{name, resname, resnr, charge}` in order |
 | `components` | `{id, molecule, kind, index, copies, start, atoms_per_copy, charge, residues}` in layout order; `id` is `<molecule>#<n>`, or `<molecule>#<n>-<m>` for a population of `copies` identical copies, each still `<molecule>#<k>`; ordinals are 1-based; `charge` per copy, null when unresolved; `residues` `{offset, resname, number, label}` with `label` the deposit's (`A:HIS57`) when the deposit corresponds |
+| `atom_mappings` | optional hashed map references, each with `role`, `path` and `sha256` |
 | `groups` | name -> component ids |
 | `correspondence` | `structure` and `deposit`, each `{status: verified \| unresolved \| absent, finding}` |
 | `capabilities` | `<engine>:<name>` -> `{context, status, coverage, value, finding}`: a restraint switch's `coverage` as `{molecule, atoms, parameters, components}` read from the engine's preprocessing of exactly that context |
 | `digest` | SHA-256 of the canonical payload (sorted keys, no whitespace) without `digest` itself |
+
+A component's optional `chain` is the chain identifier in its topology molecule name.
+For `study_ledger(what="atom_origin")`, `protein A:10 CA` uses deposit labels when
+verified. In their absence it can refer to structure residue 10 of the unique protein
+whose topology names chain A. Use the molecule and one-based copy for repeated atoms,
+for example `LIG#1 C1`, `SOL#2 OW` or `CL#1 CL`. An `unknown` answer gives a `reason`
+and the evidence up to the gap.
 
 A manifest a mandate pins is copied to `system/<digest>.system.json`; each reference it
 resolves is kept as `system/<sha256>.selection.json`, one JSON object with sorted keys and no

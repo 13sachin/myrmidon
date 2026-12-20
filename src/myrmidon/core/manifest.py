@@ -106,6 +106,7 @@ class Component(_Model):
     #: element counts per copy; None when any atom is unknown
     elements: dict[str, int] | None = None
     residues: list[ResidueLabel] = Field(default_factory=list)
+    chain: str = Field(default="", exclude_if=lambda v: not v)
 
     @property
     def end(self) -> int:

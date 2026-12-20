@@ -243,3 +243,47 @@ def test_run_index_refresh(ws_ctx, origin_selections, which):
                                 topology=ws.resolve(built.topology), index=index))
     assert refreshed.digest != ws.ledger.get(prepared.provenance_id).result.atom_manifest
     assert _origin(ws_ctx, stages.OXYGENS[0], run=run) == before
+
+
+def test_supplied_run(ws_ctx):
+    from tests.conftest import compiles
+    from tests.workflow.test_later_session import _fresh_context
+
+    from myrmidon.core.artifacts import sha256_file
+
+    ws = ws_ctx.workspace
+    source = ws.root / "system.gro"
+    source.write_text(stages._gro("OE2"))
+    top = ws.root / "system.top"
+    top.write_bytes((stages.ATOM_ORIGIN / "glh.top").read_bytes())
+    compiles(ws_ctx.process, top)
+    ws_ctx.process.answer("gromacs", "make_ndx", writes={"-o": "[ System ]\n1 2 3 4 5 6 7\n"})
+    made = _call(ws_ctx, "system_build", structure=source.name, topology=top.name,
+                 solvate=False, neutralize=False)
+    stages._approve_origin_runs(ws_ctx, [made])
+    prepared, job, _ = stages._origin_run(ws_ctx, made)
+    again = _fresh_context(ws_ctx)
+    _call(again, "study_open", path=str(ws.root))
+    run = f"md@{job.provenance_id}"
+    for atom, row in ((stages.OXYGENS[0], 3), (stages.WATER, 5)):
+        stages._exact(again, _origin(again, atom, run=run),
+                      dict(supplied=True, sha256=sha256_file(source), row=row),
+                      made.provenance_id, prepared.provenance_id, job.provenance_id)
+    for name in ("protein B:35 OE2", "SOL#2 OW"):
+        answer = _origin(again, name, run=run)
+        assert answer["status"] == "unknown" and answer["reason"]
+    top.write_text(top.read_text() + "\n")
+    stages._unknown(_origin(again, stages.WATER, run=run), "system_build")
+
+
+def test_supplied_box_order(ws_ctx):
+    from myrmidon.core.artifacts import sha256_file
+
+    made, _, output = stages._water_replay(ws_ctx, combined=False, ionize=True)
+    source = next(ws_ctx.workspace.root.rglob("acetone_alone.gro"))
+    stages._exact(ws_ctx, _origin(ws_ctx, "ACT#1 C1", product=made, output=output),
+                  dict(supplied=True, sha256=sha256_file(source), row=1), made.provenance_id)
+    topology = source.with_suffix(".top")
+    topology.write_text(topology.read_text() + "\n")
+    answer = _origin(ws_ctx, "ACT#1 C1", product=made, output=output)
+    assert answer["status"] == "unknown"

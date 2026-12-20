@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 def sha256_file(path: Path, chunk: int = 1 << 20) -> str:
@@ -35,6 +35,7 @@ class ArtifactRef(BaseModel):
     role: str  # e.g. "structure", "topology", "mdp", "tpr", "trajectory", "log"
     sha256: str
     size_bytes: int
+    check_seconds: float | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @classmethod
     def from_path(cls, path: Path, role: str, root: Path | None = None) -> ArtifactRef:

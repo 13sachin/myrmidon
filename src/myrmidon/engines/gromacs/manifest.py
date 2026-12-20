@@ -402,6 +402,7 @@ def _components(text: str, templates, kinds: dict[str, str]) -> tuple[list[Compo
         elements = (dict(Counter(a.element for a in atoms))
                     if atoms and all(a.element is not None for a in atoms) else None)
         kind = kinds.get(mol, "ligand")
+        chain = re.fullmatch(r"Protein_chain_(\w+)", mol)
         first = seen.get(mol, 0) + 1
         seen[mol] = first + copies - 1
         if kind in POPULATIONS and copies > 1:
@@ -411,6 +412,7 @@ def _components(text: str, templates, kinds: dict[str, str]) -> tuple[list[Compo
         else:
             comps += [Component(id=f"{mol}#{first + k}", molecule=mol, kind=kind,
                                 index=first + k, start=start + k * size, atoms_per_copy=size,
+                                chain=chain[1] if chain else "",
                                 charge=charge, elements=elements) for k in range(copies)]
         start += copies * size
     return comps, start - 1
@@ -757,7 +759,20 @@ def copy_source(ctx, path: Path, count: int) -> AtomSource:
         parent = CALL_EVENT.get()
     else:
         parent = ws.ledger.producer(source.model_copy(update={"role": "structure"}))
-    return AtomSource(source=source, source_atoms=count, source_event=parent)
+    supplied = False
+    if not parent and source.role == "structure" and ws.ledger.last_output(source.path) is None:
+        top = next((a for a in CALL_INPUTS.get() if a.role == "topology"), None)
+        if top:
+            from myrmidon.engines.facts import data_dir_of
+
+            data_dir = data_dir_of(ctx.engines)
+            text, _ = expanded_topology(ws.root / top.path, (data_dir,) if data_dir else ())
+            templates = read_templates(text).value
+            components, size = _components(text, templates, {})
+            atoms = _structure_atoms(path)
+            match = _structure_match(atoms.value, components, templates)
+            supplied = size == count and not atoms.unread and match.status == "verified"
+    return AtomSource(source=source, source_atoms=count, source_event=parent, supplied=supplied)
 
 
 def copy_target(ctx, output: Path, parts: list[tuple[Path, int]]) -> MappedAtoms:

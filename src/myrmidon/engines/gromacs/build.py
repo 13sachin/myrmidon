@@ -895,14 +895,18 @@ def build_system(ctx: ToolContext, p) -> Observation:
         index = reorder.read_text(errors="replace")
         reorder.unlink()
         initial_map = _conversion_map(ctx, structure, index, manifest, run / "processed.gro")
+    if (CALL_EVENT.get() and gro == structure and p.topology and n_atoms
+            and manifest and manifest.status == "resolved"):
+        # The final file is a direct copy even when no preparation step ran.
+        copies.append(copy_target(ctx, final_gro, [(structure, n_atoms)]))
     if copies or initial_map:
         # Publish only against the last witnessed layout. A later change of
         # composition has its own topology and cannot inherit these ordinals.
         last = copies[-1] if copies else initial_map.targets[-1]
         mapped_top = final_top
         final_copy = None
-        if last.target.path == ws.relpath(gro):
-            if gro != final_gro:
+        if last.target.path in (ws.relpath(gro), ws.relpath(final_gro)):
+            if last.target.path != ws.relpath(final_gro):
                 if p.rebox_from:
                     final_copy = final_gro
                 else:

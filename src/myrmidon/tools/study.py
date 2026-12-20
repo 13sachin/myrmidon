@@ -15,6 +15,7 @@ from myrmidon.core.observation import Observation
 from myrmidon.core.studies import record_decision
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.orchestration.lab import (
+    ATOM_NAMES,
     LabRequest,
     LedgerQueryRequest,
     StudyStatusRequest,
@@ -126,9 +127,9 @@ class StudyLedgerParams(LedgerQueryRequest):
 
 @tool(
     query_ledger,
-    description="Read the study ledger by kind. Choose findings, review, runs (job state, "
-    "data source and core-hours), decisions, digest (one section) or atom_origin "
-    "(name an atom with run=stage@submission or with its producing event and output).",
+    description="Read findings, review, runs, decisions, digest or atom_origin "
+    "(run=stage@submission or event and output). "
+    + ATOM_NAMES,
     tags={"workspace"},
 )
 def study_ledger(ctx: ToolContext, params: StudyLedgerParams) -> Observation:

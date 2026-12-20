@@ -22,6 +22,7 @@ from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
@@ -37,6 +38,7 @@ class AtomSource(BaseModel):
     source: ArtifactRef
     source_atoms: int = Field(gt=0)
     source_event: str = Field(default="", exclude_if=lambda v: not v)
+    supplied: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class AtomRange(BaseModel):
@@ -470,8 +472,27 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
     output the input it names (``"source"``/``"mapping"`` and its ``..._sha256``) as the
     call read or produced it. A declaration without its named artifact records nothing:
     no correspondence is established without the file it is to."""
+    from myrmidon.core.access import SessionPolicy
+    from myrmidon.core.tool import Refused
+
     read = {ref.role: ref for ref in inputs}
     written = {ref.role: ref for ref in outputs}
+
+    # Check each complete map once, including maps shared by several outputs.
+    mapped = {}
+    for ref in outputs:
+        if ref.role != "atom_mapping":
+            continue
+        try:
+            path = SessionPolicy.of(ctx).artifact(ref.path)
+            start = perf_counter()
+            mapping = AtomMapping.read(path, ref.sha256)
+            ref.check_seconds = perf_counter() - start
+        except (OSError, ValueError, Refused):
+            # Unavailable evidence leaves the declared layout unchanged.
+            continue
+        for target in mapping.targets:
+            mapped[target.target.path] = ref
     out: list[dict] = []
     for p in contract.produces:
         if p.layout_of is None:
@@ -480,35 +501,23 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
         layout = p.layout_of(params)
         if kind is None or layout is None:
             continue
-        mapped = {}
-        if p.mapped_by:
-            from myrmidon.core.access import SessionPolicy
-            from myrmidon.core.tool import Refused
-
-            for ref in outputs:
-                if ref.role != p.mapped_by:
-                    continue
-                try:
-                    path = SessionPolicy.of(ctx).artifact(ref.path)
-                    mapping = AtomMapping.read(path, ref.sha256)
-                except (OSError, ValueError, Refused):
-                    # Unavailable evidence leaves the declared layout unchanged.
-                    continue
-                for target in mapping.targets:
-                    mapped[target.target.path] = ref
         for art in outputs:
             if canonical(art.role) != kind:
                 continue
-            declared = ("mapped", p.mapped_by) if art.path in mapped else layout
+            ref = mapped.get(art.path)
+            declared = ("mapped", p.mapped_by) if ref and ref.role == p.mapped_by else layout
             relation, param = (declared, None) if isinstance(declared, str) else declared
             record = {"output": art.path, "sha256": art.sha256, "relation": relation}
             if param is not None:
-                named = mapped.get(art.path) or read.get(param)
+                named = ref if ref and ref.role == param else read.get(param)
                 if relation == "mapped" and named is None:
                     named = written.get(param)
                 if named is None:
                     continue
                 field = "source" if relation == "preserves" else "mapping"
                 record |= {field: named.path, f"{field}_sha256": named.sha256}
+                if (relation == "preserves" and named.role == "structure"
+                        and ctx.workspace.ledger.last_output(named.path) is None):
+                    record["supplied"] = True
             out.append(record)
     return out

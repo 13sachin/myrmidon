@@ -111,7 +111,6 @@ def _real_protein(ctx, discovered, *, combined=False, ignore=True):
 
 
 # Step 1: a pair supplied by the researcher is the root of the trace.
-@pytest.mark.xfail(strict=True, reason="Step 1: supplied solute rows are not rooted")
 def test_step1_supplied_solute(ws_ctx):
     product, wet, output = _water_replay(ws_ctx, combined=True, ionize=True)
     source = next(ws_ctx.workspace.root.rglob("acetone_alone.gro"))
@@ -179,7 +178,6 @@ def test_step1_supplied_pair_run(ws_ctx):
 
 
 
-@pytest.mark.xfail(strict=True, reason="Step 1: supplied wet protein ancestry is missing")
 def test_step1_real_supplied_water(ws_ctx, discovered):
     _, prep = _real_protein(ws_ctx, discovered)
     ctx, ws = ws_ctx, ws_ctx.workspace
