@@ -50,7 +50,6 @@ def waiting(view):
     return output
 
 
-@gap(1, "the report review needs a researcher reply")
 @pytest.mark.parametrize("view", VIEWS, ids=["attention", "status"])
 def test_step1_review(review, view):
     output = waiting(view)
@@ -66,7 +65,6 @@ def unanswered(ws_ctx, cli_env):
                          "system_files": [{"path": "01_input/conf.gro", "kind": "structure"}]})
 
 
-@gap(1, "the mandate needs a ceiling from the researcher")
 @pytest.mark.parametrize("view", VIEWS, ids=["attention", "status"])
 def test_step1_mandate(unanswered, view):
     output = waiting(view)

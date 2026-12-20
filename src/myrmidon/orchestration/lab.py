@@ -2,14 +2,17 @@
 across them, and one study's board.
 
 Everything here is read from each study's own records: its manifest, ledger, protocol,
-mandate, inbox and job store as last looked at. No model is asked, the scheduler is never
-polled, and nothing is written: the job store is opened read-only, the hashes read are kept
+mandate, inbox, workflow journal and job store as last looked at. No model is asked, the scheduler
+is never polled, and nothing is written: the job store is opened read-only, the hashes read are kept
 in memory, and the active-study pointer is read and never moved. A count that a record
 cannot give is None, never a zero.
 """
 
 from __future__ import annotations
 
+import json
+import mmap
+import shlex
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -24,8 +27,8 @@ from myrmidon.core.observation import Observation, failed
 from myrmidon.core.provenance import SESSION_START
 from myrmidon.core.studies import SCRATCH_DIRNAME, iter_workspaces
 from myrmidon.core.study_spec import workflow, workflows
-from myrmidon.core.tool import recorded
-from myrmidon.core.workspace import Workspace, of_project
+from myrmidon.core.tool import ToolContext, recorded
+from myrmidon.core.workspace import STATE_DIRNAME, Workspace, of_project
 from myrmidon.errors import WorkspaceError
 from myrmidon.orchestration.position import LedgerView, deliverable_measurement, run_positions
 
@@ -35,12 +38,8 @@ State = Literal["needs_you", "running", "blocked", "idle", "ready", "draft", "un
 STATES = get_args(State)
 #: what a run's latest state reads once its collection succeeded (``run_positions``)
 COLLECTED = "collected, unmeasured"
-#: what waits on a person, in the order a study's items are listed. A stop on a token or
-#: compute limit, or a recovery, reaches a person as the question the continuation parks in
-#: the inbox (``orchestration/continuation.py``), and is listed as that ``inbox`` entry: no
-#: other record of the study names both a current stop and the person it waits on, so a
-#: workflow's result, a transcript or a chat cannot put one here.
-AttentionKind = Literal["approval", "inbox"]
+#: What waits on a person, in the order a study's items are listed.
+AttentionKind = Literal["mandate", "review", "limit", "workflow", "approval", "inbox"]
 KINDS = get_args(AttentionKind)
 
 
@@ -152,8 +151,8 @@ def _stored_jobs(ws: Workspace) -> list | None:
 
 
 def study_card(root: Path, studies_root: Path, *, active: Path | None = None) -> StudyCard:
-    """The study at ``root`` as one card, from cheap reads of its records: no full digest,
-    no review, no scheduler. ``active`` is the study the active pointer names for the
+    """The study at ``root`` as one card, from cheap reads of its records: no scheduler. A report
+    review stop is checked against the evidence it read. ``active`` names the active study for the
     caller's project. A study whose records cannot be read is a card in state ``unknown``
     whose ``wait`` says why."""
     with _looking():
@@ -221,7 +220,7 @@ def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
         card.deliverables_measured = len(measured)
         card.deliverables_owed = len(card.evidence.owed)
     try:
-        card.attention = _attention(ws, card)
+        card.attention = study_attention(ws, card.path)
         blocker = _blocker(ws, view, spec, latest, approval_owed=any(
             i.kind == "approval" for i in card.attention))
     except (OSError, ValueError, ValidationError) as exc:
@@ -237,37 +236,93 @@ def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
     return card
 
 
-def _attention(ws: Workspace, card: StudyCard) -> list[AttentionItem]:
-    """What the study waits on a person for now, by kind then source: the researcher's
-    signature on a ready mandate whose pinned files and digest stand, and each open inbox
-    question."""
-    from myrmidon.core.mandate import (
-        approved_digests,
-        compute_digest,
-        pinned_changes,
-        read_mandate,
-    )
-    from myrmidon.orchestration.continuation import Inbox
+def _workflow_stop(path: Path) -> dict:
+    """Read only the end of the lead journal. A later assignment or reply retires a stop.
+    A resume can repeat the same blocker without asking the reviewer again."""
+    from myrmidon.orchestration.conductor import ALLOWANCE_CAP_EVENT, ALLOWANCE_EVENT
 
-    where = str(ws.root)
+    if not path.is_file() or not path.stat().st_size:
+        return {}
+    blocked = {}
+    with path.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as log:
+        end = len(log)
+        while end:
+            start = log.rfind(b"\n", 0, end - 1) + 1
+            event = json.loads(log[start:end])
+            end = start
+            kind = event.get("kind")
+            if kind == "phase" and event.get("phase") == "needs_researcher":
+                blocked = blocked or event
+                continue
+            if (kind == ALLOWANCE_EVENT or kind == "decision_uncounted"
+                    or kind == "phase" and event.get("phase") == "operator_finished"):
+                continue
+            if kind == "review_stop" and (not blocked or blocked["blocker"] == event["reason"]):
+                return event
+            if kind == ALLOWANCE_CAP_EVENT:
+                return event
+            if kind == "role_result" and event["result"]["outcome"] in (
+                    "limit", "waiting_for_person"):
+                return {**event, "blocker": blocked.get("blocker")}
+            break
+    return blocked
+
+
+def study_attention(ws: Workspace, path: str = "", *,
+                    journal: Path | None = None) -> list[AttentionItem]:
+    """The unanswered questions and stops shared by the board, status page and workflow."""
+    from myrmidon.core import mandate as mandates
+    from myrmidon.orchestration.continuation import Inbox
+    from myrmidon.orchestration.mandate import answer_command
+    from myrmidon.orchestration.report import review_snapshot
+
+    where = shlex.quote(str(ws.root))
     items = []
 
     def item(kind, subject, source, since, hint):
-        items.append(AttentionItem(study=card.path, name=card.name, kind=kind,
-                                   subject=subject, owner="researcher", source=source,
-                                   since=since, hint=hint))
+        items.append(AttentionItem(study=path or ws.root.name, name=ws.meta.get("name")
+                                   or ws.root.name, kind=kind, subject=subject, owner="researcher",
+                                   source=source, since=since, hint=f"{hint} --study {where}"))
 
-    mandate = read_mandate(ws)
-    if (mandate is not None and mandate.status == "ready" and mandate.digest
-            and mandate.digest not in approved_digests(ws) and not pinned_changes(ws, mandate)
-            and compute_digest(ws, mandate) == mandate.digest):
-        item("approval", f"approve mandate revision {mandate.revision} "
-             f"({mandate.digest[:12]}), at most {mandate.ceiling_core_h:g} core-h",
-             "mandate.yaml", None, f"myrmidon approve --study {where}")
+    mandate = mandates.read_mandate(ws)
+    journal = journal or ws.root / STATE_DIRNAME / "transcripts" / "lead.jsonl"
+    stop = _workflow_stop(journal)
+    source = str(journal.relative_to(ws.root) if journal.is_relative_to(ws.root) else journal)
+    since = stop.get("ts")
+    resume = "myrmidon workflow --resume"
+    if stop.get("kind") == "review_stop" and stop["checkpoint"] == "post_analysis":
+        snapshot = review_snapshot(ToolContext(workspace=ws), "post_analysis")
+        if stop["digest"] == snapshot["digest"]:
+            item("review", stop["reason"], source, since, resume + ' --reply "$REPLY"')
+    elif stop.get("kind") == "role_result":
+        result = stop["result"]
+        kind = "limit" if result["outcome"] == "limit" else "workflow"
+        reason = f"{stop['role']} stopped ({result['reason']})"
+        if (detail := stop.get("blocker") or result.get("error")) and detail != result["reason"]:
+            reason += f" — {detail}"
+        item(kind, reason, source, since, resume)
+    elif stop.get("blocker") and stop["blocker"] != mandates.why_not_holding(ws):
+        item("workflow", stop["blocker"], source, since, resume)
+
+    if mandate is not None and mandate.status == "needs_input":
+        item("mandate", " ".join(mandate.questions), mandates.MANDATE_FILE, None,
+             answer_command(ws, mandate))
+    elif (mandate is not None and mandate.digest
+          and mandate.digest not in mandates.approved_digests(ws)
+          and not mandates.pinned_changes(ws, mandate)
+          and mandates.compute_digest(ws, mandate) == mandate.digest):
+        review = mandates.proposal_review(ws, mandate)
+        if reason := mandates.review_blocker(review, required=False):
+            latest = (review["later"] or [review])[-1]
+            item("review", reason, latest["event"], since,
+                 'myrmidon approve --accept-review "$REASON"')
+        else:
+            item("approval", f"{mandates.why_not_holding(ws)} "
+                 f"(at most {mandate.ceiling_core_h:g} core-h)", mandates.MANDATE_FILE,
+                 None, "myrmidon approve")
     for q in Inbox(ws.root).open_questions():
         item("inbox", f"{q.subject}: {q.question}", q.entry_id, q.ts,
-             f"myrmidon answer {q.entry_id} {'|'.join(o.id for o in q.options) or 'OPTION'}"
-             f" --study {where}")
+             f"myrmidon answer {q.entry_id} {'|'.join(o.id for o in q.options) or 'OPTION'}")
     return sorted(items, key=lambda i: (KINDS.index(i.kind), i.source))
 
 
@@ -861,8 +916,7 @@ def render_board(board: StudyBoard) -> str:
             lines.append(f"{key.capitalize():<13} {line.text}"
                          + (f"  [{line.source}]" if line.source else ""))
     if board.attention:
-        lines += ["", "WAITING ON YOU"] + [f"  {i.kind} {i.source}: {i.hint}"
-                                            for i in board.attention]
+        lines += ["", "WAITING ON YOU", render_attention(board.attention)]
     if board.stages:
         lines += ["", "STAGES"] + [f"  {s.name:<16} {s.reached}"
                                    + (f" · project allowance {s.allowance_digest[:12]}"

@@ -302,11 +302,12 @@ def statusline(ws: Workspace) -> str:
 
 
 def render_status(ws: Workspace, *, view=None, environment=None, environment_findings=(),
-                  compute=None) -> str:
+                  compute=None, attention=None) -> str:
     """Render the study's recorded evidence without polling jobs or reading this view."""
     from myrmidon.core.mandate import project_allowance, read_mandate
     from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobs import approval_spend
+    from myrmidon.orchestration.lab import render_attention, study_attention
     from myrmidon.orchestration.position import position, position_details
 
     ledger = LedgerView.read(ws)
@@ -333,6 +334,11 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
                   "Used includes bookings for ended jobs whose billing is unknown."]
     else:
         lines.append("Ceiling: unavailable; mandate absent or unreadable.")
+
+    if attention is None:
+        attention = study_attention(ws)
+    if attention:
+        lines += ["", "## Waiting on the researcher", "", "```", render_attention(attention), "```"]
 
     def evidence(value):
         return ['```json', json.dumps(value, indent=2, ensure_ascii=False, default=str), '```']

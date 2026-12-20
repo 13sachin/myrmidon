@@ -11,6 +11,8 @@ approves with `/approve` in Hermes, the dialog in Pi, or `myrmidon approve` at a
 
 from __future__ import annotations
 
+import json
+import shlex
 from difflib import get_close_matches
 
 from pydantic import BaseModel, Field
@@ -34,6 +36,9 @@ from myrmidon.orchestration.protocol import (
     incoherent,
     unsupported_scan,
 )
+
+CEILING_QUESTION = "How many core-hours may this study book at most?"
+SYSTEM_QUESTION = "Which files are the system to simulate?"
 
 
 class MandateStatement(BaseModel):
@@ -277,6 +282,21 @@ def _pins_of(ws, spec: simulation.SimulationSpec | None, files: list[str]
             for p in dict.fromkeys(paths)]
 
 
+def answer_command(ws, mandate: mandates.Mandate) -> str:
+    """Revise the draft in place, keeping the terms and any extra system files it pins."""
+    args = ["myrmidon call mandate_write", "revise=true"]
+    if CEILING_QUESTION in mandate.questions:
+        args.append('ceiling_core_h="$CORE_HOURS"')
+    if SYSTEM_QUESTION in mandate.questions:
+        args.append('system_files="$SYSTEM_FILES"')
+    elif mandate.system_pins:
+        automatic = {pin.path for pin in _pins_of(ws, read_protocol(ws), [])}
+        extra = [pin.path for pin in mandate.system_pins if pin.path not in automatic]
+        if extra:
+            args.append("system_files=" + shlex.quote(json.dumps(extra)))
+    return " ".join(args)
+
+
 def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Observation:
     ws = ctx.workspace
     held = mandates.holding(ws)
@@ -365,10 +385,10 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
     # the harness's own questions first: the model's cannot crowd them out
     questions = []
     if params.ceiling_core_h is None:
-        questions.append("How many core-hours may this study book at most?")
+        questions.append(CEILING_QUESTION)
     seeded = spec is not None and any(compiled_seed(s) for s in spec.stages)
     if not params.system_files and not (spec and spec.system.files) and not seeded:
-        questions.append("Which files are the system to simulate?")
+        questions.append(SYSTEM_QUESTION)
     asked, chemistry_findings = _questions(ctx, spec, locks)
     questions += [*asked, *params.questions]
     watch = existing.recovery.watch if existing is not None else None

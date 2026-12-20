@@ -39,10 +39,12 @@ from myrmidon.orchestration.continuation import (
 )
 from myrmidon.orchestration.lab import (
     HANDOFF_LINE,
+    AttentionItem,
     handoff,
     one_line,
     situation,
     stage_end_text,
+    study_attention,
 )
 from myrmidon.orchestration.mandate import write_mandate
 from myrmidon.orchestration.prompts import (
@@ -435,6 +437,8 @@ class WorkflowResult(BaseModel):
     live_job_ids: list[str] = Field(default_factory=list)
     execution_digest: dict = Field(default_factory=dict)
     awaits_approval: bool = False
+    attention: list[AttentionItem] = Field(default_factory=list)
+    status_error: str = ""
     workspace: str = ""
     #: whether the protocol stated a guided design when the workflow last read it
     #: (``review_snapshot``): a study that states none is neither approved nor completed
@@ -1928,4 +1932,16 @@ class Conductor:
             result.workspace = str(self.ctx.workspace.root)
             if result.status == "completed":
                 result.execution_digest = self._digest()
+            # A verdict or a limit can end the workflow after its last tool call.
+            from myrmidon.engines.facts import engine_environment
+            from myrmidon.orchestration.study import write_status
+
+            try:
+                result.attention = study_attention(self.ctx.workspace, journal=self.journal.path)
+                environment = engine_environment(self.ctx.engines)
+                write_status(self.ctx.workspace, compute=self.ctx.config.compute,
+                             attention=result.attention, environment=environment.value,
+                             environment_findings=environment.findings("engine environment"))
+            except Exception as exc:
+                result.status_error = str(exc)
         return result
