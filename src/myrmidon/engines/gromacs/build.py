@@ -946,8 +946,17 @@ def build_system(ctx: ToolContext, p) -> Observation:
     if apart:
         return stop("manifest", apart[0].message, found=apart)
     mapping_input = []
+    mapped_top, mapped_layout = final_top, manifest
     if CALL_EVENT.get() and reorder.is_file() and manifest is not None:
-        initial_map = _conversion_map(ctx, structure, reorder, manifest, run / "processed.gro",
+        # An unboxed conversion can fail preprocessing before a layout is read.
+        # Verify the converter's own topology against the direct coordinate copy,
+        # leaving the system's unresolved manifest and compiler findings intact.
+        converted = run / "processed.gro"
+        if (gro == converted and top != final_top and not manifest.n_atoms
+                and "structure" not in manifest.correspondence):
+            mapped_top = top
+            mapped_layout = standalone_layout(ctx, top, final_gro)
+        initial_map = _conversion_map(ctx, structure, reorder, mapped_layout, converted,
                                       p.ignore_hydrogens)
     if (CALL_EVENT.get() and gro == structure and p.topology and n_atoms
             and manifest and manifest.status == "resolved"):
@@ -957,7 +966,6 @@ def build_system(ctx: ToolContext, p) -> Observation:
         # Publish only against the last witnessed layout. A later change of
         # composition has its own topology and cannot inherit these ordinals.
         last = copies[-1] if copies else initial_map.targets[-1]
-        mapped_top = final_top
         final_copy = None
         if last.target.path in (ws.relpath(gro), ws.relpath(final_gro)):
             if last.target.path != ws.relpath(final_gro):
@@ -967,11 +975,11 @@ def build_system(ctx: ToolContext, p) -> Observation:
                     copies.append(copy_target(ctx, final_gro, [(gro, n_atoms)]))
         else:
             mapped_top = copied_top
+            mapped_layout = manifest if copied_top == final_top else None
             if (mapped_top, "topology") not in written:
                 written.append((mapped_top, "topology"))
-        ref = publish_copies(ctx, mapped_top, copies, initial_map,
-                             manifest if mapped_top == final_top else None, solvent=wet_atoms,
-                             final=final_copy)
+        ref = publish_copies(ctx, mapped_top, copies, initial_map, mapped_layout,
+                             solvent=wet_atoms, final=final_copy)
         written.append((ws.root / ref.path, ref.role))
         if p.rebox_from:
             mapping_input.append(ref)

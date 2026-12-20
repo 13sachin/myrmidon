@@ -309,3 +309,21 @@ def test_charge_collection_without_bonded_input(ws_ctx, monkeypatch):
     assert made.ok
     answer = _origin(ws_ctx, "LIG#1 C1", product=made, output=_structure(made))
     assert answer["status"] == "unknown"
+
+
+def test_uncompiled_conversion_keeps_its_own_layout(ws_ctx):
+    """The converter can supply a component even when the box prevents compilation."""
+    from tests.workflow.test_atom_witness import _peptide_replay
+
+    from myrmidon.core.manifest import read_manifest
+
+    source = _peptide_replay(ws_ctx, True)
+    ws_ctx.process.answer("gromacs", "make_ndx", writes={"-o": "[ System ]\n1\n"})
+    ws_ctx.process.answer("gromacs", "grompp", returncode=1)
+    made = _call(ws_ctx, "system_build", structure=source.name, forcefield="amber99sb-ildn",
+                 water="tip3p", ignore_hydrogens=True, solvate=False, neutralize=False)
+    top = ws_ctx.workspace.resolve(made.topology)
+    manifest = read_manifest(top.with_suffix(".top.system.json"))
+    assert manifest.status == "unresolved"
+    answer = _origin(ws_ctx, "protein A:1 N", product=made, output=made.structure)
+    assert answer["status"] == "exact" and answer["origins"][0]["row"] == 3

@@ -593,7 +593,6 @@ def test_step4_mixed_assembly(ws_ctx, origin_selections, monkeypatch, mode):
 
 
 
-@pytest.mark.xfail(strict=True, reason="Step 4: real protein ancestry is lost through assembly")
 def test_step4_real_assembly(ws_ctx, discovered, monkeypatch):
     source, protein = _real_protein(ws_ctx, discovered, combined=True)
     from tests.conftest import EngineStub
@@ -833,7 +832,6 @@ def test_step3_protonation_refusal(ws_ctx):
     assert not ws_ctx.process.calls
 
 
-@pytest.mark.xfail(strict=True, reason="Step 4: map check time is not recorded")
 def test_step4_write_and_lookup_measurement(ws_ctx, record_property):
     from tests.conftest import EngineStub
 

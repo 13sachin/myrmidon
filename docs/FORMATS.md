@@ -150,7 +150,8 @@ An artifact is an object with fields `path` (relative to the study when it is in
 else absolute), `role` (`structure`, `topology`, `mdp`, `tpr`, `trajectory`, `log`, ...),
 `sha256` and `size_bytes`. An `atom_mapping` output may also record `check_seconds`,
 the elapsed time to read, hash and validate the completed map when recording the event.
-One map can cover several output layouts. They share that measurement.
+Each mapped layout may include the same `check_seconds` value. When a map
+covers several outputs, the event checks it once and shares that measurement.
 
 A mapped layout names a hashed `*.atoms.json` file. Its `source` and any range's
 `parent.source` are artifacts. A source may carry `source_event` for a recorded producer
@@ -168,7 +169,10 @@ supplied PDB answer also reports the model, atom label and serial. With
 hydrogens as inclusive row spans in `omitted` and rebuilt hydrogens as output
 ordinals in `added`, even when the coordinates coincide. A row outside the
 index with no evidence of creation stays unmapped. A missing or contradictory
-index leaves the conversion without a map.
+index leaves the conversion without a map. If preprocessing stops before
+reading the system layout, the converter's own topology can still verify the
+unmodified coordinate output. Its separate layout supports queries through
+assembly while the system manifest remains unresolved.
 
 A single-molecule map can record `molecule` and `atom_names` in target order.
 For example, `LIG#1 C1` addresses one atom in a selected copy, a bonded molecule,

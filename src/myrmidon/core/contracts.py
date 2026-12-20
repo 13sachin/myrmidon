@@ -521,6 +521,8 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
                     continue
                 field = "source" if relation == "preserves" else "mapping"
                 record |= {field: named.path, f"{field}_sha256": named.sha256}
+                if relation == "mapped" and named.check_seconds is not None:
+                    record["check_seconds"] = named.check_seconds
                 if (relation == "preserves" and named.role == "structure"
                         and ctx.workspace.ledger.last_output(named.path) is None):
                     record["supplied"] = True
