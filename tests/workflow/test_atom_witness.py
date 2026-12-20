@@ -140,7 +140,6 @@ def _supplied_pair(ctx):
     return source, top
 
 
-@pytest.mark.xfail(strict=True, reason="Step 1: supplied pair ancestry is missing at the run")
 def test_step1_supplied_pair_run(ws_ctx):
     source, top = _supplied_pair(ws_ctx)
     initial = _call(ws_ctx, "system_build", structure=source.name, topology=top.name,

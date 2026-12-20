@@ -443,7 +443,8 @@ def _solvated_atoms(ctx, source: Path, output: Path) -> tuple[MappedAtoms, coord
     return (copy_target(ctx, output, [(source, count)]), product) if count else None
 
 
-def _ion_mapping(ctx, source: Path, output: Path, log: str) -> AtomMapping | None:
+def _ion_mapping(ctx, source: Path, output: Path, log: str,
+                 solvent: list[int] | None = None) -> AtomMapping | None:
     """Only genion's log identifies the displaced copies. Both indices are zero-based.
 
     The remaining solvent stays in source order, followed by the ions grouped by
@@ -451,14 +452,24 @@ def _ion_mapping(ctx, source: Path, output: Path, log: str) -> AtomMapping | Non
     """
     group = re.search(r"Number of \((\d+)-atomic\) solvent molecules:\s*(\d+)", log)
     sites = re.findall(r"Replacing solvent molecule (\d+) \(atom (\d+)\) with (\S+)", log)
-    if not group or not sites:
+    if not sites or not (group or solvent):
         return None
-    size, count = map(int, group.groups())
     before, after = coordinates.read(source), coordinates.read(output)
     if isinstance(before, coordinates.GroUnread) or isinstance(after, coordinates.GroUnread):
         return None
+    if group:
+        size, count = map(int, group.groups())
+    else:
+        # Each logged substitution exchanges one whole solvent for one ion.
+        # The continuous group written to -n fixes both ends of that population.
+        size = 1 + (before.n_atoms - after.n_atoms) // len(sites)
+        if size <= 0:
+            return None
+        count = len(solvent) // size
     first = int(sites[0][1]) - size * int(sites[0][0])
     stop = first + size * count
+    if solvent and (first + 1 != solvent[0] or stop != solvent[-1]):
+        return None
     if (not size or first < 0 or stop > before.n_atoms
             or before.n_atoms - len(sites) * (size - 1) != after.n_atoms):
         return None
@@ -839,7 +850,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         n_pos, n_neg = ions_added(proc.stdout + proc.stderr)
         facts.update(n_ions_positive=n_pos, n_ions_negative=n_neg)
         if CALL_EVENT.get():
-            ions = _ion_mapping(ctx, gro, ionized, proc.stderr)
+            ions = _ion_mapping(ctx, gro, ionized, proc.stderr, bulk[1] if bulk else None)
             if ions:
                 ion_maps.append((top_i, ions))
         gro, top = ionized, top_i
