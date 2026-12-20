@@ -237,8 +237,9 @@ class AssignmentMeter:
             held, previous = self._pending.pop(call)
             prompt, output = said.get("prompt_tokens"), said.get("completion_tokens")
             cached = said.get("cached_tokens")
-            measured = (type(prompt) is int and prompt >= 0 and type(output) is int
-                        and output >= 0)
+            measured = (200 <= status < 300 and type(prompt) is int and prompt > 0
+                        and type(output) is int and output > 0
+                        and said.get("total_tokens", prompt + output) == prompt + output)
             charge = held
             if measured:
                 charge = dict(prompt_tokens=prompt, completion_tokens=output,
@@ -863,27 +864,37 @@ class _Handler(BaseHTTPRequestHandler):
         self.reported = {}
         self.answer = None
         self.fragments = []
+        self.finished = self.done = False
         status, end = 0, None
         try:
             status, _, end = self._send(f"{self.relay.bases[name]}/{rest}", name,
                                         "openai-completions", json.dumps(data).encode(),
                                         _text_arguments(data))
         finally:
-            meter.settle(call, status, self.reported if end else {}, self.answer if end else None)
+            complete = end and self.finished and self.done
+            meter.settle(call, status, self.reported if complete else {},
+                         self.answer if complete else None)
         if end:
             end()
 
     def _capture(self, line: bytes) -> None:
         """A terminal reply must match the provider's final, untruncated text."""
         line = line.strip().removeprefix(b"data:").strip()
+        if line == b"[DONE]":
+            self.done = True
         if not line.startswith(b"{"):
             return
-        _note(line, self.reported)
         data = json.loads(line)
-        details = (data.get("usage") or {}).get("completion_tokens_details") or {}
-        if "reasoning_tokens" in details:
-            self.reported["reasoning_tokens"] = details["reasoning_tokens"]
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            self.reported = dict(usage)
+            self.reported["cached_tokens"] = (usage.get("prompt_tokens_details") or {}).get(
+                "cached_tokens", usage.get("cached_tokens"))
+            self.reported["reasoning_tokens"] = (usage.get("completion_tokens_details") or {}).get(
+                "reasoning_tokens", 0)
         for choice in data.get("choices", []):
+            if choice.get("finish_reason") in ("stop", "tool_calls"):
+                self.finished = True
             message = choice.get("message") or choice.get("delta") or {}
             self.fragments.append(message.get("content") or "")
             if choice.get("finish_reason") == "stop" and not message.get("tool_calls"):
@@ -1002,6 +1013,7 @@ class _Handler(BaseHTTPRequestHandler):
                     suffix = _unwrap_completion(b"".join(whole), text)
                     if self.relay.meter:
                         self._capture(suffix)
+                        self.done = True
                 elif stream is not None:
                     suffix += stream.close()
                     if self.relay.meter:

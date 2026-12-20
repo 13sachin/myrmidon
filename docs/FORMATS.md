@@ -455,7 +455,10 @@ source of native charges, including interrupted requests. The totals in
 `role_result` do not incur a second charge.
 
 For a supervised role, the assignment ID references its relay records in the journal.
-Each attempt counts once, including retries. Its settlement replaces its reservation.
+Each attempt counts once, including retries. A successful response must finish
+with a stop or tool call and a stream must also deliver `[DONE]`. Both token
+counts must be positive integers and agree with any reported total. Valid
+usage replaces the reservation even when it exceeds the amount held.
 An outstanding or unmeasured attempt retains the full input bound and output cap
 with no cache credit. The per-call `usage` counts `model_calls`, `prompt_tokens`,
 `completion_tokens`, `cached_tokens` (part of the prompt) and `new_tokens`

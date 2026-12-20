@@ -845,3 +845,39 @@ def test_assigned_opening_can_select_the_skill_but_cannot_repeat_the_handoff(rel
     opening = {**_request(meter), "tools": [skill]}
     assert _ask(url, body=opening).status_code == 200
     assert _ask(url, body={**opening, "messages": meter.opening * 2}).status_code == 403
+
+
+@pytest.mark.parametrize("usage,stream,charge", [
+    ({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 150}, None, 150),
+    ({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 150}, None, 150),
+    ({"prompt_tokens": 1, "completion_tokens": 0}, None, 150),
+    ({"prompt_tokens": 1}, None, 150),
+    ({"prompt_tokens": 151, "completion_tokens": 1, "total_tokens": 152}, None, 152),
+    ({"prompt_tokens": 1, "completion_tokens": 1}, "", 150),
+    ({"prompt_tokens": 1, "completion_tokens": 1}, "stop", 150),
+    ({"prompt_tokens": 1, "completion_tokens": 1}, "done", 2),
+], ids=["zero", "inconsistent", "zero-output", "missing", "overrun", "eof", "no-done", "done"])
+def test_release_requires_complete_reply(relay, ws_ctx, usage, stream, charge):
+    from myrmidon.orchestration.conductor import tokens_used
+
+    seen = []
+
+    def provider(request):
+        seen.append(request)
+        choice = {"message": {"content": "Done."}, "finish_reason": "stop"}
+        if stream is None:
+            return httpx.Response(200, json={"choices": [choice], "usage": usage})
+        events = [json.dumps({"choices": [{"delta": {"content": "Done."},
+                                          "finish_reason": "stop" if stream else None}]}),
+                  json.dumps({"choices": [], "usage": usage})]
+        if stream == "done":
+            events.append("[DONE]")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content="".join(f"data: {e}\n\n" for e in events))
+
+    meter = _assignment(ws_ctx, study_tokens=150)
+    _, url = relay(provider, meter=meter)
+    body = {**_request(meter), "stream": stream is not None}
+    assert _ask(url, body=body).status_code == 200
+    assert _ask(url, body=body).status_code == 429
+    assert (len(seen), tokens_used(meter.journal.path.parent)) == (1, charge)
