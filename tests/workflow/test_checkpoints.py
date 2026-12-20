@@ -602,17 +602,19 @@ def test_interrupted_lead_keeps_only_the_unused_allowances(study, tmp_path):
     assert first.cancel.is_set()
 
 
-@pytest.mark.parametrize("stop", ["cancel", "deadline"])
+@pytest.mark.parametrize("stop", ["preparing", "cancel", "deadline"])
 def test_conductor_signals_the_running_assignment(ws_ctx, stop):
     import time
-    from threading import Timer
 
     from myrmidon.orchestration.conductor import Conductor, assignment
     from myrmidon.orchestration.roles import Journal
 
     class Wait:
         def run(self, request, cancel):
-            assert cancel.wait(2)
+            assert stop != "preparing"
+            if stop == "cancel":
+                conductor.cancel()
+            assert cancel.wait(3)
             return RoleResult("completed", "", "Late.", dict(prompt_tokens=0, completion_tokens=0),
                               request.assignment_id)
 
@@ -620,17 +622,18 @@ def test_conductor_signals_the_running_assignment(ws_ctx, stop):
                           bind=lambda r: (Wait(), r))
     work = assignment(ws_ctx, "lead", "setup", "", "", study_tokens=1000,
                       session_tokens=500, model_calls=1)
+
+    def on_record(record):
+        if record["kind"] == "role_assignment":
+            conductor.cancel()
+
+    if stop == "preparing":
+        conductor.journal.listener = on_record
     if stop == "deadline":
-        work = replace(work, limits=replace(work.limits, deadline=time.time() + 0.1))
-    timer = Timer(0.2, conductor.cancel)
-    timer.start()
-    try:
-        result = conductor._assign(work)
-    finally:
-        timer.cancel()
-        timer.join()
-    assert (result.outcome, result.reason) == {
-        "cancel": ("failed", "INTERRUPTED"), "deadline": ("limit", "deadline")}[stop]
+        work = replace(work, limits=replace(work.limits, deadline=time.time() + 1))
+    result = conductor._assign(work)
+    assert (result.outcome, result.reason) == (
+        ("limit", "deadline") if stop == "deadline" else ("failed", "INTERRUPTED"))
     assert result.final_text is None
 
 

@@ -917,7 +917,6 @@ class Conductor:
                        billed_tokens=left(request.billed_tokens, last["billed_tokens"], billed))
 
     def _run_role(self, runner: Runner, request: RoleRequest, cancel: Event) -> RoleResult:
-        self._active = cancel
         deadline = request.limits.deadline
         alarm = Timer(max(0, deadline - time.time()), cancel.set) if deadline is not None else None
         if alarm:
@@ -931,6 +930,10 @@ class Conductor:
                     return RoleResult("limit", name, None,
                                       dict(prompt_tokens=0, completion_tokens=0, model_calls=0),
                                       request.transcript_ref or request.assignment_id)
+            if cancel.is_set():
+                return RoleResult("failed", "INTERRUPTED", None,
+                                  dict(prompt_tokens=0, completion_tokens=0, model_calls=0),
+                                  request.transcript_ref or request.assignment_id)
             reply = runner.run(request, cancel)
             result = reconcile(request, RoleResult(**vars(reply)))
             if cancel.is_set() and result.outcome not in ("failed", "limit"):
@@ -940,22 +943,31 @@ class Conductor:
             return result
         finally:
             cancel.set()
-            self._active = None
             if alarm:
                 alarm.cancel()
                 alarm.join()
 
     def _assign(self, request: RoleRequest, snapshot: dict | None = None, *,
                 recovery: pipeline.Advance | None = None) -> RoleResult:
+        self._active = cancel = _Cancellation()
+        try:
+            ws = self.ctx.workspace
+            if not request.mandate_digest and not snapshot and ws:
+                mandate = mandates.read_mandate(ws)
+                request = replace(request, mandate_digest=mandate.digest if mandate else None)
+            # Only the lead has a separate billed cap. Other roles draw on the study balance.
+            if request.billed_tokens is None:
+                request = replace(request, billed_tokens=request.limits.study_tokens)
+            request = replace(self._remaining(request), journal=self.journal)
+            runner, request = self.bind(request)
+            return self._dispatch(runner, request, cancel, recovery)
+        finally:
+            cancel.set()
+            self._active = None
+
+    def _dispatch(self, runner: Runner, request: RoleRequest, cancel: Event,
+                  recovery: pipeline.Advance | None) -> RoleResult:
         ws = self.ctx.workspace
-        if not request.mandate_digest and not snapshot and ws:
-            mandate = mandates.read_mandate(ws)
-            request = replace(request, mandate_digest=mandate.digest if mandate else None)
-        # Only the lead has a separate billed cap. Other roles draw on the study balance.
-        if request.billed_tokens is None:
-            request = replace(request, billed_tokens=request.limits.study_tokens)
-        request = replace(self._remaining(request), journal=self.journal)
-        runner, request = self.bind(request)
         binding = request.binding
         self.journal.emit(
             "role_assignment", **binding, transcript_ref=request.transcript_ref,
@@ -978,7 +990,6 @@ class Conductor:
         else:
             if incident:
                 request = replace(request, task=_operator_task(incident))
-            cancel = _Cancellation()
             with roles.tool_session(self.ctx, request, cancel) as request:
                 result = self._run_role(runner, request, cancel)
             if not request.channel.settled:
