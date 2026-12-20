@@ -1,5 +1,6 @@
 """Serve one unattended tool channel for the duration of a role assignment."""
 
+import hashlib
 import json
 from contextlib import contextmanager
 from copy import deepcopy
@@ -9,7 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
-from myrmidon.core.observation import Observation, failed
+from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.study_spec import workflow
 from myrmidon.core.tool import REGISTRY, ToolContext, lenient
 from myrmidon.core.validation import Precondition
@@ -192,7 +193,18 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             return provenance.copy()
 
         def call(self, name: str, arguments: dict):
-            return REGISTRY.call(name, session, arguments)
+            result = REGISTRY.call(name, session, arguments)
+            if request.journal:
+                details = {}
+                if not result.ok and result.error:
+                    names = result.error.argument_names or (
+                        sorted(arguments) if isinstance(arguments, dict) else [])
+                    details["refusal"] = {**result.error.model_dump(), "argument_names": names}
+                data = result.model_dump_json().encode()
+                request.journal.emit("assignment_tool", assignment_id=request.assignment_id,
+                                     name=name, ok=result.ok, provenance_id=result.provenance_id,
+                                     result_sha256=hashlib.sha256(data).hexdigest(), **details)
+            return result
 
     def refuse(name, args, reason, code="ASSIGNMENT_SCOPE", **details):
         suggestion = {
@@ -244,7 +256,9 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             try:
                 target = _SchemaLookup.model_validate(args).query
             except ValidationError as exc:
-                return failed("INVALID_PARAMS", str(exc), failure="invalid_params")
+                error = ToolError.from_validation(exc)
+                return Observation(ok=False, summary=error.message, error=error,
+                                   failure="invalid_params")
             if target not in offered:
                 return refuse(name, args, f"{target} is unavailable for this assignment.")
             return Observation(ok=True, record=False, summary=target,

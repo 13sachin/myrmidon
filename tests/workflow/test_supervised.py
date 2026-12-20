@@ -20,7 +20,7 @@ from myrmidon.cli.agent import _workflow_counts
 from myrmidon.core.workspace import Workspace
 from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.orchestration.conductor import Conductor, assignment, conduct, read_role_results
-from myrmidon.orchestration.roles import CANCEL_SECONDS, Journal
+from myrmidon.orchestration.roles import CANCEL_SECONDS, Journal, RoleResult
 from myrmidon.server.supervisor import SupervisedRunner
 
 study = recorded.study
@@ -82,6 +82,67 @@ def run_one(ctx, external, **limits):
                       study_tokens=1000, model_calls=3,
                       billed_tokens=limits.pop("billed_tokens", 700))
     return conductor._assign(replace(task, limits=replace(task.limits, **limits)))
+
+
+@pytest.fixture(params=["scripted", "supervised"])
+def role_calls(request, ws_ctx, model):
+    """Collect the observations as received and the matching assignment records."""
+    journal = Journal(ws_ctx.workspace.state_dir / "transcripts/lead.jsonl")
+
+    def run(calls):
+        received = []
+
+        class Script:
+            def run(self, work, cancel):
+                for name, args in calls:
+                    received.append(work.channel.call(name, args).model_dump_json())
+                return RoleResult("completed", "", "Done.", dict(prompt_tokens=0,
+                                  completion_tokens=0), work.assignment_id)
+
+        client = Script()
+        if request.param == "supervised":
+            client = runner(model, "study")
+            model[2].append({"tool_calls": [
+                {"id": str(i), "type": "function",
+                 "function": {"name": name, "arguments": json.dumps(args)}}
+                for i, (name, args) in enumerate(calls)]})
+        task = assignment(ws_ctx, "lead", "setup", "", "", round=1,
+                          study_tokens=1000, session_tokens=500, model_calls=3)
+        result = Conductor(ws_ctx, journal=journal, bind=lambda r: (client, r))._assign(task)
+        assert result.outcome == "completed", result.reason
+        if request.param == "supervised":
+            received = [m["content"].rstrip("\n") for m in model[1][-1]["messages"]
+                        if m["role"] == "tool"]
+        events = [e for e in journal.events() if e["kind"] == "assignment_tool"
+                  and e["assignment_id"] == task.assignment_id]
+        assert len(received) == len(calls)
+        return received, events
+
+    return run
+
+
+def test_assignment_refusals_preserve_diagnostics_without_inputs(ws_ctx, role_calls):
+    before = list(ws_ctx.workspace.ledger.events())
+    marker = "unexpected-value"
+    calls = [("protocol_write", {"stages": 42, "unknown": marker}),
+             ("catalog_lookup", {"kind": "schema"}),
+             ("study_open", {"path": marker}),
+             ("catalog_lookup", {"kind": "schema", "query": "protocol_write"})]
+    received, events = role_calls(calls)
+    replies = list(map(json.loads, received))
+    assert [r["error"]["code"] for r in replies[:-1]] == [
+        "INVALID_PARAMS", "INVALID_PARAMS", "ASSIGNMENT_SCOPE"]
+    assert replies[-1]["ok"]
+    assert [e["name"] for e in events] == [name for name, _ in calls]
+    assert [e["result_sha256"] for e in events] == [
+        hashlib.sha256(line.encode()).hexdigest() for line in received]
+    assert [e.get("refusal") for e in events] == [
+        {**replies[0]["error"], "argument_names": ["stages", "unknown"]},
+        {**replies[1]["error"], "argument_names": ["query"]},
+        {**replies[2]["error"], "argument_names": ["path"]}, None]
+    assert marker not in json.dumps(events)
+    refusal, = list(ws_ctx.workspace.ledger.events())[len(before):]
+    assert refusal.event_id == events[2]["provenance_id"]
 
 
 @pytest.mark.parametrize("mode,outcome,reason", [

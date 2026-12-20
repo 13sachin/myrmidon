@@ -14,7 +14,15 @@ from collections import Counter
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SerializeAsAny, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    SerializeAsAny,
+    ValidationError,
+    field_validator,
+)
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.validation import Finding
@@ -27,6 +35,21 @@ class ToolError(BaseModel):
     code: str
     message: str
     hint: str = ""
+    argument_names: list[str] = Field(default_factory=list, exclude=True)
+
+    @classmethod
+    def from_validation(cls, exc: ValidationError, hint: str = "") -> ToolError:
+        """Keep the validator's locations and messages without its input previews."""
+        errors = exc.errors(include_input=False)
+        lines = []
+        names = set()
+        for error in errors:
+            path = ".".join(map(str, error["loc"]))
+            if path:
+                names.add(path)
+            lines.append(f"{path}: {error['msg']}" if path else error["msg"])
+        return cls(code="INVALID_PARAMS", message="\n".join(lines), hint=hint,
+                   argument_names=sorted(names))
 
 
 #: a result type's name -> its class, so a result read back from a record is the typed

@@ -443,18 +443,23 @@ allowance records keep their meanings. Older transcripts resume in place.
 | Additional event | When written | Contents |
 | --- | --- | --- |
 | `role_assignment` | Before the role runs | Unique `assignment_id`, role, phase, checkpoint, round, model route, limits, billed allowance, job, watch event, recovery submission, stage, attachment digests, review digest, mandate digest, disposable `runtime_dir` and the ledger position for a review |
+| `assignment_tool` | When a scoped tool call returns, for every runner | `assignment_id`, tool `name`, `ok`, `provenance_id` when present, `result_sha256` over the serialized observation before the line ending and, on refusal, `refusal` |
 | `relay_reservation` | Before forwarding an inference | `assignment_id`, one-based `call` and reserved `usage` |
 | `relay_settlement` | When that attempt ends | Same identifiers, HTTP `status` (0 if unavailable), `measured`, reported `cached_tokens` (null if unknown) and charged `usage` |
 | `role_result` | After reconciling usage and before changing phase | Matching `assignment_id`, role, provenance references and a `result` with outcome, reason, final text, usage, transcript reference and any error or wait details |
 | `approval_wait` | When a reviewed proposal still needs approval | Separate `review_digest` and `mandate_digest` |
 
+The optional `assignment_tool.refusal` object records the error's `code`, `message`,
+`hint` and `argument_names`. Validation errors give the validator's field paths
+(including missing fields) and messages without input previews. When no field
+path is available, `argument_names` lists the supplied top-level keys. A call
+rejected before the ledger has no provenance ID.
+
 For Pi, `role_assignment` and `role_result` also carry a `runner` object with
 `name`, exact `version` and named `endpoint`. The assignment ID in
 `result.transcript_ref` selects its records here. Each Pi `relay_reservation`
 gives the call number, model, `messages_sha256` and `tools_sha256` over the
-JSON values sent by the relay. Each `assignment_tool` records the tool name,
-`ok`, provenance ID when present and `result_sha256` over the observation bytes
-before the line ending. The journal keeps the final answer and charges.
+JSON values sent by the relay. The journal keeps the final answer and charges.
 The disposable Pi conversation is removed.
 
 A review digest identifies the evidence shown to the critic. Approval still comes

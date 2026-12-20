@@ -723,14 +723,14 @@ class ToolRegistry:
             taken = {".".join(str(p) for p in e["loc"][:-1]): keys_at(
                 spec.params_model, e["loc"][:-1])
                 for e in exc.errors() if e["type"] == "extra_forbidden"}
-            obs = Observation(
-                ok=False, summary=f"invalid parameters for {name}: {exc}",
-                error=ToolError(code="INVALID_PARAMS", message=str(exc),
-                                hint="correct the parameters the message names"
-                                + (f"; give {', '.join(missing)}" if missing else "")
-                                + "".join(f"; {at or name} takes the keys {', '.join(keys)}"
-                                          for at, keys in taken.items() if keys)),
-                failure="invalid_params")
+            hint = ("correct the parameters the message names"
+                    + (f"; give {', '.join(missing)}" if missing else "")
+                    + "".join(f"; {at or name} takes the keys {', '.join(keys)}"
+                              for at, keys in taken.items() if keys))
+            error = (ToolError.from_validation(exc, hint) if ctx.tool_scope else
+                     ToolError(code="INVALID_PARAMS", message=str(exc), hint=hint))
+            obs = Observation(ok=False, summary=f"invalid parameters for {name}: {error.message}",
+                              error=error, failure="invalid_params")
         else:
             obs = run_step(step, ctx, params, body)
         if finish is not None:

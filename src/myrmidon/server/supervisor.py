@@ -1,6 +1,5 @@
 """Run one assignment over private, already connected tool and inference sockets."""
 
-import hashlib
 import json
 import os
 import secrets
@@ -32,13 +31,7 @@ def _tools(connection: socket.socket, meter: AssignmentMeter) -> None:
                 break
             call = json.loads(line)
             result = request.channel.call(call["name"], call["arguments"])
-            data = result.model_dump_json().encode()
-            if request.runner_info:
-                meter.journal.emit("assignment_tool", assignment_id=request.assignment_id,
-                                   name=call["name"], ok=result.ok,
-                                   provenance_id=result.provenance_id,
-                                   result_sha256=hashlib.sha256(data).hexdigest())
-            connection.sendall(data + b"\n")
+            connection.sendall(result.model_dump_json().encode() + b"\n")
 
 
 def _serve(connection: socket.socket, serve: Callable, invalid: Event, cancel: Event) -> None:
