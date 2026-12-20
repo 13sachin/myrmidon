@@ -181,9 +181,10 @@ def test_each_phase_of_the_lead_offers_the_tools_its_skills_use_there(
 
 @pytest.mark.parametrize("kind,omitted", [
     ("qmmm", set()),
+    ("force_matching", set()),
     ("ligand_placement", {"qm_region", "force_matching_dataset", "force_matching_fit",
                           "force_matching_evaluate"}),
-], ids=["qmmm", "placement"])
+], ids=["qmmm", "force_matching", "placement"])
 @pytest.mark.parametrize("phase", sorted(EVERY))
 def test_a_workflows_phase_set_replaces_the_default_for_its_studies(ws_ctx, kind, omitted, phase):
     from myrmidon.core.mandate import Mandate, Pin, write_mandate
@@ -197,7 +198,10 @@ def test_a_workflows_phase_set_replaces_the_default_for_its_studies(ws_ctx, kind
     ws_ctx.engines["viz"] = EngineInfo(name="viz", available=True)
     lead = AgentLoop("fake", ws_ctx)
     lead.phase = phase
-    assert {s["function"]["name"] for s in lead._all_tools()} == shown("lead_" + phase) - omitted
+    names = {s["function"]["name"] for s in lead._all_tools()}
+    assert names == shown("lead_" + phase) - omitted
+    assert {"study_list", "study_attention"} <= names
+    assert ("study_create" in names) == (phase == "setup")
 
 
 @pytest.mark.parametrize("blinded", [False, True])

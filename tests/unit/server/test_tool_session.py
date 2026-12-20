@@ -114,6 +114,8 @@ def test_interactive_client_can_open_and_read_another_study(ws_ctx, sibling):
     from myrmidon.server.mcp_server import build_server
 
     server = build_server(ctx=ws_ctx)
+    assert {"study_list", "study_attention", "study_create"} <= {
+        tool.name for tool in asyncio.run(server.list_tools())}
 
     def call(name, args):
         result = asyncio.run(server.call_tool(name, args))

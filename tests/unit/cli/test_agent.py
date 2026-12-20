@@ -106,6 +106,24 @@ def test_run_writes_its_transcript_into_the_study(monkeypatch, tmp_path):
     assert not (tmp_path / "episodes").exists(), "never into the working directory"
 
 
+def test_single_task_run_can_create_a_study_for_a_fresh_question(monkeypatch, tmp_path):
+    from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall
+
+    from myrmidon.core.workspace import Workspace
+
+    question = "Which atoms hold the ion?"
+    out = _scripted_run(monkeypatch, tmp_path, ["--endpoint", "none"],
+                        FakeMessage(tool_calls=[FakeToolCall("skill_lookup", {
+                            "skill": "classical-md"})]),
+                        FakeMessage(tool_calls=[FakeToolCall("study_create", {
+                            "name": "ion", "description": question})]),
+                        FakeMessage(content="Study created."), command=("run", question))
+    assert out.exit_code == 0, out.output
+    ws = Workspace.open(tmp_path / "studies" / "ion")
+    created, = [e for e in ws.ledger.events() if e.tool == "study_create"]
+    assert (created.ok, ws.meta["description"]) == (True, question)
+
+
 def test_run_exits_by_how_it_ended(monkeypatch, tmp_path):
     from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall
 
