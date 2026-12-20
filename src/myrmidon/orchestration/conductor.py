@@ -806,15 +806,16 @@ def tokens_used(directory: Path) -> int:
     measured, reported = Counter(), Counter()
     for path in directory.glob("*.jsonl"):
         events = Journal(path).events()
-        for key, usage in _relay_usage(events).items():
+        charged = _relay_usage(events)
+        for key, usage in charged.items():
             measured[key] += usage["prompt_tokens"] + usage["completion_tokens"]
         for event in events:
-            if event["kind"] == "model_call":
+            if event["kind"] == "model_call" and "assignment_id" not in event:
                 reply = event.get("response") or event.get("held_response") or {}
                 usage = reply.get("usage") or {}
                 measured[path.name] += sum(max(0, usage.get(k) or 0)
                                            for k in ("prompt_tokens", "completion_tokens"))
-            elif event["kind"] == "role_result":
+            elif event["kind"] == "role_result" and event["assignment_id"] not in charged:
                 result = RoleResult(**event["result"])
                 reported[Path(result.transcript_ref).name] += (
                     result.tokens + event.get("reserved_tokens", 0))
@@ -913,7 +914,7 @@ class Conductor:
                          output_tokens=left(current.output_tokens, previous.output_tokens,
                                             result.usage["completion_tokens"] + held),
                          deadline=left(current.deadline, previous.deadline, 0))
-        return replace(request, limits=limits,
+        return replace(request, limits=limits, continued=True,
                        billed_tokens=left(request.billed_tokens, last["billed_tokens"], billed))
 
     def _run_role(self, runner: Runner, request: RoleRequest, cancel: Event) -> RoleResult:
@@ -1101,9 +1102,11 @@ class Conductor:
             reserved = min(limits["study_tokens"], local or limits["session_tokens"])
         ref = pending.get("transcript_ref")
         tail = events[events.index(pending) + 1:]
-        if ref and Path(ref) != self.journal.path:
-            tail = Journal(Path(ref)).events()
-        usage = _relay_usage(tail).get(key) or _interrupted_usage(tail)
+        usage = _relay_usage(tail).get(key)
+        if usage is None:
+            if ref and Path(ref) != self.journal.path:
+                tail = Journal(Path(ref)).events()
+            usage = _interrupted_usage(tail)
         interrupted = RoleResult("failed", "INTERRUPTED", None, dict(usage), ref or key,
                                  binding=binding)
         self.journal.emit("role_result", assignment_id=key, role=pending["role"],
@@ -1121,14 +1124,17 @@ class Conductor:
         return tokens_used(self.journal.path.parent)
 
     def _operator_tokens(self, previous: set[str]) -> int:
+        events = self.journal.events()
+        charged = _relay_usage(events)
         reported = {}
-        for e in self.journal.events():
+        for e in events:
             if e["kind"] == "role_result" and e["assignment_id"] in previous:
                 result = RoleResult(**e["result"])
                 reported[e["assignment_id"]] = (result.usage.get("new_tokens", result.tokens)
                                                 + e.get("reserved_tokens", 0))
-        return sum(max(reported.get(key, 0), _tokens_once(Journal(
-            self.journal.path.parent / f"{key}.jsonl"))) for key in previous)
+        return sum(charged[key]["new_tokens"] if key in charged else max(
+            reported.get(key, 0), _tokens_once(Journal(self.journal.path.parent / f"{key}.jsonl")))
+            for key in previous)
 
     def _allowance(self) -> tuple[int, str]:
         """(the tokens the study may still spend, what to say once none is left): the

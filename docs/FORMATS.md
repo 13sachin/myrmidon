@@ -450,11 +450,17 @@ allowance records keep their meanings. Older transcripts resume in place.
 
 A review digest identifies the evidence shown to the critic. Approval still comes
 from a person's record for the mandate. A completed role result alone establishes
-neither approval nor a successful booking. The native usage records remain the
-source of native charges, including interrupted requests. The totals in
-`role_result` do not incur a second charge.
+neither approval nor a successful booking. For both native and supervised roles,
+the assignment ID references the relay records in the journal. Native
+`model_call` events with an `assignment_id` describe metered attempts. Neither
+these events nor their `role_result` totals incur a second charge. Older
+transcripts without reservations retain their original accounting.
 
-For a supervised role, the assignment ID references its relay records in the journal.
+The native adapter reserves the serialized prompt and tool declarations by
+byte count, including image bytes, plus the requested output cap. A new native
+lead episode still schedules its closing account from measured growth and
+billing. Interrupted work must fit the remaining local allowances on restart.
+
 The study journal is locked from reading the balance through flushing the
 reservation to disk. A cancellation or deadline before dispatch leaves that
 reservation charged. Each attempt counts once, including retries.

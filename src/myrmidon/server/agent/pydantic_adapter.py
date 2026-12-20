@@ -206,7 +206,7 @@ class PydanticCompletion:
 
     def __call__(self, *, model: str, messages: list[dict], tools: list[dict],
                  api_base: str | None = None, api_key: str | None = None, ctx=None,
-                 **sampling):
+                 invoke=None, **sampling):
         from pydantic_ai.direct import model_request_sync
         from pydantic_ai.models import ModelRequestParameters
 
@@ -220,14 +220,18 @@ class PydanticCompletion:
         settings = dict(sampling)
         if self.call_timeout_s and "timeout" not in settings:
             settings["timeout"] = self.call_timeout_s
-        def request(required: bool):
-            return model_request_sync(
+
+        def send(required: bool):
+            return from_pydantic_response(model_request_sync(
                 self._resolve(model, api_base, api_key),
                 to_pydantic_messages(messages, ctx),
                 model_settings=settings or None,
                 model_request_parameters=ModelRequestParameters(
                     function_tools=tool_definitions(tools), allow_text_output=not required),
-            )
+            ))
+
+        def request(required: bool):
+            return invoke(lambda: send(required)) if invoke else send(required)
 
         try:
             try:
@@ -243,7 +247,7 @@ class PydanticCompletion:
                 raise TimeoutError(f"no reply from the model within "
                                    f"{settings.get('timeout')} s") from exc
             raise
-        return from_pydantic_response(response)
+        return response
 
 
 def _is_timeout(exc: BaseException) -> bool:

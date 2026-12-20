@@ -78,6 +78,7 @@ class RoleRequest:
     transcript_ref: str | None = None
     journal: "Journal | None" = None
     study_ceiling: int | None = None
+    continued: bool = False
 
     @property
     def binding(self) -> dict:

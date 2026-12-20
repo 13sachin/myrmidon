@@ -53,6 +53,7 @@ from myrmidon.orchestration.roles import (
     watch_reply,
 )
 from myrmidon.orchestration.spec import pinned_spec
+from myrmidon.server.agent.pydantic_adapter import PydanticCompletion
 from myrmidon.server.agent.transcript import (
     TRANSCRIPT_FORMAT,
     Transcript,
@@ -61,6 +62,7 @@ from myrmidon.server.agent.transcript import (
     trace_history,
 )
 from myrmidon.server.delivery import prepare_delivery
+from myrmidon.server.relay import DEFAULT_OUTPUT, AssignmentMeter
 from myrmidon.server.tool_session import PERSON_ACTIONS, PERSON_ONLY
 from myrmidon.tools.profiles import (
     LEAD_PHASE,
@@ -409,6 +411,7 @@ class AgentLoop:
         ctx.page_chars = PAGE_CHARS
         self.registry = registry
         self._channel: ScopedTools | None = None
+        self._meter: AssignmentMeter | None = None
         self.max_turns = max_turns
         # the episode's work: its tokens counted once (``Episode.new_tokens``)
         self.token_budget = token_budget
@@ -420,8 +423,6 @@ class AgentLoop:
         self.wall_clock_s = wall_clock_s
         self.transcript_dir = transcript_dir
         if completion_fn is None:
-            from myrmidon.server.agent.pydantic_adapter import PydanticCompletion
-
             completion_fn = PydanticCompletion()
         self.completion_fn = completion_fn
         # sees every transcript event as it is written, plus "thinking" before each model
@@ -559,6 +560,8 @@ class AgentLoop:
             episode.stop_reason = StopReason.INTERRUPTED
             transcript.emit("interrupted", n_turns=episode.n_turns)
         finally:
+            if self._meter:
+                self._copy_charge(episode)
             self._watch_event = None
 
         if self.ctx.workspace is not None:
@@ -661,6 +664,8 @@ class AgentLoop:
         self._sent += len(request["append"])
         record = dict(call=self._calls, turn=turn, model=self.model,
                       model_s=round(model_s, 3), **request)
+        if self._meter:
+            record["assignment_id"] = self._meter.request.assignment_id
         if response is not None:
             choice = response.choices[0]
             msg = choice.message
@@ -735,12 +740,48 @@ class AgentLoop:
             return self.opening
         return None
 
+    def _copy_charge(self, episode: Episode) -> None:
+        for key in ("prompt_tokens", "completion_tokens", "cached_tokens", "new_tokens"):
+            setattr(episode, key, self._meter.usage[key])
+
+    def _complete(self, *, messages, tools, **settings):
+        """Apply the same admission to loop retries and provider adapter retries."""
+        meter = self._meter
+        kwargs = dict(model=self.model, messages=messages, tools=tools, **settings)
+        if meter is None:
+            return self.completion_fn(**kwargs)
+
+        # Bound the serialized history and declarations by bytes, including images.
+        prompt = len(json.dumps([messages, tools], default=str).encode()) + sum(
+            len(read_attachment(self.ctx, part)) for message in messages
+            if isinstance(message.get("content"), list) for part in message["content"]
+            if part["type"] == "image")
+        output = kwargs["max_tokens"]
+
+        def invoke(provider):
+            def send():
+                response = provider()
+                choice = response.choices[0]
+                usage = getattr(response, "usage", None)
+                said = {}
+                # Synchronous adapters may return a complete message without a finish field.
+                if getattr(choice, "finish_reason", "stop") in ("stop", "tool_calls"):
+                    said = {key: getattr(usage, key) for key in (
+                        "prompt_tokens", "completion_tokens", "cached_tokens", "reasoning_tokens",
+                        "total_tokens") if hasattr(usage, key)}
+                return 200, said, None, response
+
+            return meter.forward(meter.hold(prompt, output), send)
+
+        if isinstance(self.completion_fn, PydanticCompletion):
+            return self.completion_fn(**kwargs, invoke=invoke)
+        return invoke(lambda: self.completion_fn(**kwargs))
+
     def _work(self, episode: Episode, started: float, cancel: Event | None,
               opening_tool: dict | None) -> None:
         transcript, messages = self.transcript, self.messages
         # the prompt and completion of the latest call, what of them it added to the
         # episode, what it was billed, and whether the allowance left has been stated
-        first_call = self._calls
         last_call, last_new, last_billed, told = 0, 0, 0, False
 
         while True:
@@ -799,6 +840,8 @@ class AgentLoop:
                 messages.append({"role": "user", "content": note.format(**stated)})
             tools, forced = ([opening_tool], {"tool_choice": "required"}) if opening \
                 else ([] if closing else self._schemas, {})
+            if self._meter:
+                forced["max_tokens"] = self.sampling.get("max_tokens", DEFAULT_OUTPUT)
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
                            settings={**self.sampling, **forced})
             sent, n_stubbed = stubbed(messages, self._briefs, self._replies + 1)
@@ -812,9 +855,6 @@ class AgentLoop:
             waits = list(self.retry_waits)
             with self._watch_model() as stopped_jobs:
                 while True:
-                    if self._channel and self._calls - first_call >= self.max_turns:
-                        episode.stop_reason = StopReason.MAX_TURNS
-                        return
                     if cancel is not None and cancel.is_set():
                         raise KeyboardInterrupt
                     called = time.monotonic()
@@ -826,10 +866,20 @@ class AgentLoop:
                         forced["timeout"] = min(self.sampling.get("timeout", remaining), remaining)
                         request["settings"] = {**self.sampling, **forced}
                     try:
-                        response = self.completion_fn(
-                            model=self.model, messages=sent, tools=tools,
-                            **self.sampling, **self.connection, **forced, **study,
+                        response = self._complete(
+                            messages=sent, tools=tools, **request["settings"],
+                            **self.connection, **study,
                         )
+                        if self._meter and response is None:
+                            bound = self._meter.limit
+                            if not bound:
+                                raise KeyboardInterrupt
+                            episode.stop_reason = (StopReason.TOKEN_CEILING
+                                                   if bound == "study_tokens"
+                                                   else StopReason.MAX_TURNS
+                                                   if bound == "model_calls"
+                                                   else StopReason.TOKEN_BUDGET)
+                            return
                         error = None
                     except Exception as exc:
                         error, text = exc, self._redacted(str(exc))
@@ -872,16 +922,24 @@ class AgentLoop:
                 call_prompt = getattr(usage, "prompt_tokens", 0) or 0
                 call_completion = getattr(usage, "completion_tokens", 0) or 0
                 call_cached = getattr(usage, "cached_tokens", 0) or 0
+            if self._meter:
+                before = episode.new_tokens
+                last_billed = (self._meter.usage["prompt_tokens"]
+                               + self._meter.usage["completion_tokens"]
+                               - episode.prompt_tokens - episode.completion_tokens)
+                self._copy_charge(episode)
+                last_new = episode.new_tokens - before if before else 0
+            elif usage is not None:
                 episode.prompt_tokens += call_prompt
                 episode.completion_tokens += call_completion
                 episode.cached_tokens += call_cached
                 added = max(0, call_prompt - last_call) + call_completion
                 episode.new_tokens += added
                 last_new = added if last_call else 0
-                # the reasoning in a completion is never sent back: the next prompt holds
-                # the completion less it, where the provider states how much it was
+                # Reasoning is not sent back in the next prompt.
                 last_billed = call_prompt + call_completion
                 last_call = last_billed - (getattr(usage, "reasoning_tokens", 0) or 0)
+            if self._meter or usage is not None:
                 transcript.emit(
                     "usage",
                     prompt_tokens=episode.prompt_tokens,
@@ -1259,9 +1317,21 @@ class NativeRunner:
         parts = [image_part(a.path, a.media_type, a.sha256) for a in request.attachments]
         before = loop._calls
         loop._channel = request.channel
+        meter = None
+        if request.journal:
+            bounds = request
+            if request.role == "lead" and not request.continued:
+                # A fresh lead episode schedules its closing account from measured
+                # growth and billing. On retry the remaining allowances are hard caps.
+                bounds = replace(request, billed_tokens=None,
+                                 limits=replace(request.limits, session_tokens=None))
+            meter = loop._meter = AssignmentMeter(bounds, request.journal, cancel)
         try:
             episode = loop.ask(request.task, parts, watch_event=request.watch_event, cancel=cancel)
         finally:
+            if meter:
+                meter.close()
+                loop._meter = None
             loop._channel = None
             loop.wall_clock_s = request.wall_clock_s
         stop = episode.stop_reason
@@ -1276,8 +1346,9 @@ class NativeRunner:
             outcome = "failed"
         usage = episode.model_dump(include={"prompt_tokens", "completion_tokens", "cached_tokens",
                                             "new_tokens", "n_turns"})
-        usage["model_calls"] = loop._calls - before
+        usage["model_calls"] = meter.usage["model_calls"] if meter else loop._calls - before
         if self.episodes is not None:
             self.episodes.append(episode)
-        return RoleResult(outcome, stop.value, episode.final_answer, usage,
+        reason = meter.limit if meter and meter.limit else stop.value
+        return RoleResult(outcome, reason, episode.final_answer, usage,
                           episode.transcript_path, episode.error, episode.waiting_on, episode.watch)

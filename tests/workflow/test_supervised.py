@@ -312,3 +312,62 @@ def test_stop_during_reservation_prevents_forward(ws_ctx, model, stop):
     assert elapsed < CANCEL_SECONDS
     assert (result.calls, result.tokens) == (1, 150)
     assert result.reason == ("deadline" if stop == "deadline" else "INTERRUPTED")
+
+
+def test_native_resume_cannot_spend_a_supervised_hold(ws_ctx, model):
+    from tests.unit.server.agent.test_loop import FakeMessage, FakeResponse
+
+    from myrmidon.orchestration.conductor import tokens_used
+    from myrmidon.server.agent.workflow import WorkflowRunner
+
+    directory = ws_ctx.workspace.state_dir / "transcripts"
+    ws_ctx.config.session.max_tokens = 151
+    conduct(ws_ctx, recorded.QUESTION, runner=runner(model, "crash"))
+    assert tokens_used(directory) == 150
+    calls = []
+
+    def provider(**kwargs):
+        calls.append(kwargs)
+        return FakeResponse(FakeMessage(content="Done."))
+
+    native = WorkflowRunner("fake", ws_ctx, transcript_dir=directory, lead_completion_fn=provider)
+    native.run(recorded.QUESTION, resume=True)
+    assert (len(calls), tokens_used(directory)) == (0, 150)
+    assert read_role_results(ws_ctx.workspace)[-1].reason == "study_tokens"
+
+
+def test_interrupted_native_request_keeps_last_call(ws_ctx, model):
+    from myrmidon.orchestration.conductor import tokens_used
+    from myrmidon.server.agent.workflow import WorkflowRunner
+
+    directory = ws_ctx.workspace.state_dir / "transcripts"
+
+    def interrupt(**kwargs):
+        raise KeyboardInterrupt
+
+    native = WorkflowRunner("fake", ws_ctx, transcript_dir=directory, max_turns=1,
+                            lead_completion_fn=interrupt)
+    native.run(recorded.QUESTION)
+    conduct(ws_ctx, recorded.QUESTION, runner=runner(model, "normal"), resume=True)
+    first, last = read_role_results(ws_ctx.workspace)[:2]
+    assert (first.calls, first.tokens > 0, len(model[1])) == (1, True, 0)
+    assert tokens_used(directory) == first.tokens
+    assert (last.reason, last.calls) == ("model_calls", 0)
+
+
+def test_native_tool_choice_fallback_requires_another_reservation(ws_ctx, monkeypatch):
+    from myrmidon.server.agent.pydantic_adapter import PydanticCompletion
+    from myrmidon.server.agent.workflow import WorkflowRunner
+
+    attempts = []
+
+    def refuse(*args, **kwargs):
+        attempts.append(kwargs)
+        raise ValueError("unsupported tool choice")
+
+    monkeypatch.setattr("pydantic_ai.direct.model_request_sync", refuse)
+    directory = ws_ctx.workspace.state_dir / "transcripts"
+    native = WorkflowRunner("fake", ws_ctx, transcript_dir=directory,
+                            max_turns=1, lead_completion_fn=PydanticCompletion(model=object()))
+    native.run(recorded.QUESTION)
+    assert len(attempts) == 1

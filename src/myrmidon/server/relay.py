@@ -152,7 +152,7 @@ class AssignmentMeter:
     """Hold each inference before dispatch. Only a complete provider count releases it."""
 
     def __init__(self, request: RoleRequest, journal: Journal, cancel: threading.Event,
-                 input_bound: Callable[[dict], int]):
+                 input_bound: Callable[[dict], int] | None = None):
         self.request, self.journal, self.cancel = request, journal, cancel
         self.input_bound = input_bound
         self.closed = False
@@ -183,7 +183,7 @@ class AssignmentMeter:
 
     def reserve(self, data: dict) -> int | None:
         """Validate Chat Completions and reserve against all balances under one lock."""
-        request, limits = self.request, self.request.limits
+        request = self.request
         key = "max_completion_tokens" if "max_completion_tokens" in data else "max_tokens"
         output = data.setdefault(key, DEFAULT_OUTPUT)
         messages = data.get("messages")
@@ -196,8 +196,12 @@ class AssignmentMeter:
             raise ValueError
         if data.get("stream"):
             data["stream_options"] = {"include_usage": True}
-        prompt = self.input_bound(data)
-        if type(prompt) is not int or prompt < 0:
+        return self.hold(self.input_bound(data), output)
+
+    def hold(self, prompt: int, output: int) -> int | None:
+        """Reserve the input bound and enforced output cap for one attempt."""
+        request, limits = self.request, self.request.limits
+        if type(prompt) is not int or prompt < 0 or type(output) is not int or output < 1:
             raise ValueError
         with self.journal.locked(durable=True, cancel=self.cancel) as append:
             if self.closed or self.limit:
@@ -232,14 +236,22 @@ class AssignmentMeter:
             self._pending[call] = held, previous
             self.usage.update(held)
             self.final_text = None
+            return call
 
+    def forward(self, call: int | None, send: Callable):
+        """Forward a live reservation once. An interrupted attempt keeps the hold."""
+        if call is None:
+            return None
+        limits = self.request.limits
         # The hold is durable. A stop during the append or notification wins.
         with self.journal.locked():
             if limits.deadline is not None and time.time() >= limits.deadline:
                 self.limit = "deadline"
             if self.closed or self.limit or self.cancel.is_set():
                 return None
-            return call
+        status, said, answer, result = send()
+        self.settle(call, status, said, answer)
+        return result
 
     def settle(self, call: int, status: int, said: dict, answer: str | None) -> None:
         with self.journal.locked(durable=True, cancel=self.cancel) as append:
@@ -863,30 +875,28 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._refuse(403, "ASSIGNMENT_SCOPE", "Request outside the assignment")
             return
-        if call is None:
-            if meter.limit:
-                try:
-                    self._refuse(429, meter.limit, "Assignment allowance exhausted")
-                finally:
-                    meter.cancel.set()
-            else:
-                self._refuse(401, RELAY_TOKEN_REQUIRED, "Assignment ended")
-            return
-        self.reported = {}
-        self.answer = None
-        self.fragments = []
-        self.finished = self.done = False
-        status, end = 0, None
-        try:
+
+        def send():
+            self.reported = {}
+            self.answer = None
+            self.fragments = []
+            self.finished = self.done = False
             status, _, end = self._send(f"{self.relay.bases[name]}/{rest}", name,
                                         "openai-completions", json.dumps(data).encode(),
                                         _text_arguments(data))
-        finally:
             complete = end and self.finished and self.done
-            meter.settle(call, status, self.reported if complete else {},
-                         self.answer if complete else None)
+            return status, self.reported if complete else {}, self.answer if complete else None, end
+
+        end = meter.forward(call, send)
         if end:
             end()
+        elif meter.limit:
+            try:
+                self._refuse(429, meter.limit, "Assignment allowance exhausted")
+            finally:
+                meter.cancel.set()
+        elif not self.close_connection:
+            self._refuse(401, RELAY_TOKEN_REQUIRED, "Assignment ended")
 
     def _capture(self, line: bytes) -> None:
         """A terminal reply must match the provider's final, untruncated text."""
