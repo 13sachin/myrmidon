@@ -443,7 +443,7 @@ allowance records keep their meanings. Older transcripts resume in place.
 | Additional event | When written | Contents |
 | --- | --- | --- |
 | `role_assignment` | Before the role runs | Unique `assignment_id`, role, phase, checkpoint, round, model route, limits, billed allowance, job, watch event, recovery submission, stage, attachment digests, review digest, mandate digest, disposable `runtime_dir` and the ledger position for a review |
-| `assignment_tool` | When a scoped tool call returns, for every runner | `assignment_id`, tool `name`, `ok`, `provenance_id` when present, `result_sha256` over the serialized observation before the line ending and, on refusal, `refusal` |
+| `assignment_tool` | On every scoped refusal and on successful calls for runners with recorded client information | `assignment_id`, tool `name`, `ok`, `provenance_id` when present, `result_sha256` over the serialized observation before the line ending and, on refusal, `refusal` |
 | `relay_reservation` | Before forwarding an inference | `assignment_id`, one-based `call` and reserved `usage` |
 | `relay_settlement` | When that attempt ends | Same identifiers, HTTP `status` (0 if unavailable), `measured`, reported `cached_tokens` (null if unknown) and charged `usage` |
 | `role_result` | After reconciling usage and before changing phase | Matching `assignment_id`, role, provenance references and a `result` with outcome, reason, final text, usage, transcript reference and any error or wait details |

@@ -133,13 +133,13 @@ def test_assignment_refusals_preserve_diagnostics_without_inputs(ws_ctx, role_ca
     assert [r["error"]["code"] for r in replies[:-1]] == [
         "INVALID_PARAMS", "INVALID_PARAMS", "ASSIGNMENT_SCOPE"]
     assert replies[-1]["ok"]
-    assert [e["name"] for e in events] == [name for name, _ in calls]
+    assert [e["name"] for e in events] == [name for name, _ in calls[:-1]]
     assert [e["result_sha256"] for e in events] == [
-        hashlib.sha256(line.encode()).hexdigest() for line in received]
-    assert [e.get("refusal") for e in events] == [
+        hashlib.sha256(line.encode()).hexdigest() for line in received[:-1]]
+    assert [e["refusal"] for e in events] == [
         {**replies[0]["error"], "argument_names": ["stages", "unknown"]},
         {**replies[1]["error"], "argument_names": ["query"]},
-        {**replies[2]["error"], "argument_names": ["path"]}, None]
+        {**replies[2]["error"], "argument_names": ["path"]}]
     assert marker not in json.dumps(events)
     refusal, = list(ws_ctx.workspace.ledger.events())[len(before):]
     assert refusal.event_id == events[2]["provenance_id"]
@@ -160,7 +160,8 @@ def test_schema_delivery_is_per_tool_and_assignment(role_calls):
     assert third["error"]["message"] == first["error"]["message"] != second["error"]["message"]
     assert second["error"] == fourth["error"]
     assert third["error"]["hint"] != first["error"]["hint"]
-    assert events[5]["refusal"]["hint"] == third["error"]["hint"]
+    assert [e["refusal"]["hint"] for e in events] == [
+        r["error"]["hint"] for r in (first, second, missing, third, fourth)]
     fresh, _ = role_calls([invalid])
     assert json.loads(fresh[0])["tool_schema"] == first["tool_schema"]
 

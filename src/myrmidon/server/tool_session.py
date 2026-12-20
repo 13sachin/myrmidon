@@ -197,7 +197,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
 
         def call(self, name: str, arguments: dict):
             result = REGISTRY.call(name, session, arguments)
-            if request.journal:
+            if request.journal and (not result.ok or request.runner_info):
                 details = {}
                 if not result.ok and result.error:
                     names = result.error.argument_names or (
