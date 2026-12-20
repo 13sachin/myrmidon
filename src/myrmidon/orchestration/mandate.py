@@ -297,13 +297,24 @@ def answer_command(ws, mandate: mandates.Mandate) -> str:
     return " ".join(args)
 
 
-def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Observation:
+def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str | None = None
+             ) -> Observation:
     ws = ctx.workspace
     held = mandates.holding(ws)
     spent = _spent(ctx)
     spec = read_protocol(ws)
     comp = compiled(ctx, spec, mandate.locks)
-    decided = [d for _, d in study_decisions(ws.ledger.events())]
+    approved = held is not None and held.digest == mandate.digest
+    if summary is None:
+        view = mandates.view(ws, mandate, comp, spent, detail=True, pad="  ")
+        text = view["text"]
+        standing = "approved" if approved else "not approved"
+        summary = (f"Mandate revision {mandate.revision} is {standing}. "
+                   f"{spent.used:g} core-h used, {spent.in_flight:g} in flight, "
+                   f"of {mandate.ceiling_core_h:g}.\n{view['preview']}")
+    else:
+        decided = [d for _, d in study_decisions(ws.ledger.events())]
+        text = mandates.render(mandate, spec, comp=comp, spent=spent, detail=True, decided=decided)
     return Observation(
         ok=True, summary=summary, path=mandates.MANDATE_FILE, status=mandate.status,
         digest=mandate.digest, revision=mandate.revision, questions=mandate.questions,
@@ -311,12 +322,11 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Obser
         stage_prices={name: p.model_dump() for name, p in comp.prices.items()},
         ceiling_core_h=mandate.ceiling_core_h, spent_core_h=spent.total,
         used_core_h=spent.used, in_flight_core_h=spent.in_flight,
-        approved=held is not None and held.digest == mandate.digest,
+        approved=approved,
         why_not=mandates.why_not_holding(ws),
         watch=mandates.watch_view(mandate),
         watch_defaults=mandate.recovery.watch is None,
-        text=mandates.render(mandate, spec, comp=comp, spent=spent, detail=True,
-                             decided=decided))
+        text=text)
 
 
 @recorded("mandate_write")
@@ -461,10 +471,6 @@ def show_mandate(ctx: ToolContext, params: MandateShowRequest) -> Observation:
     if mandate is None:
         return refused([old]) if old is not None else failed(
             "MANDATE_ABSENT", "this study has no mandate", "mandate_write once the system is built")
-    obs = _observe(ctx, mandate, "")
-    obs.summary = (f"mandate revision {mandate.revision}, "
-                   + ("approved" if obs.approved else f"not approved: {obs.why_not}")
-                   + f"; {obs.used_core_h:g} core-h used, {obs.in_flight_core_h:g} in flight, "
-                   f"of {obs.ceiling_core_h:g}")
+    obs = _observe(ctx, mandate)
     obs.kind = "observe"
     return obs

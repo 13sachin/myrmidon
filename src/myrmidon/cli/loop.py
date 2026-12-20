@@ -105,6 +105,7 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
         typer.echo(f"✗ {view['blocked']}")
         raise typer.Exit(1)
     if show:
+        view["text"] = view["preview"] + "\n\n" + view["text"]
         typer.echo(json.dumps(view, indent=2) if as_json else view["text"])
         raise typer.Exit(1 if view["blocked"] else 0)
     if view["blocked"]:

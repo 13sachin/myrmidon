@@ -93,7 +93,6 @@ def test_step2_preview_outcome(preview, ceiling, exit_code):
     assert f"{ceiling} core-h" in shown.output and "0.168 core-h" in shown.output
 
 
-@gap(2, "explain the block and the smallest ceiling that covers both bookings")
 def test_step2_over_ceiling(preview):
     text = " ".join(preview(0.001).output.lower().split())
     assert re.search(r"cannot be approved|can.t be approved|approval.{0,18}(block|refus)", text)
@@ -106,7 +105,6 @@ def test_step2_over_ceiling(preview):
     assert re.search(r"not (the )?(expected|predicted|actual) (use|usage|consumption|spend)", text)
 
 
-@gap(2, "say when approval can proceed")
 def test_step2_within_ceiling(preview):
     text = preview(1).output.lower()
     assert re.search(r"can be approved|ready for approval|approval (would|can) (pass|proceed|"
