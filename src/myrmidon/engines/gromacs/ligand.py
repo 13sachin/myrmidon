@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from myrmidon.core.access import SessionPolicy
@@ -43,6 +44,7 @@ from myrmidon.engines.structure.protonation import (
     _MAX_MATCHES,
     ATOMIC_NUMBER,
     _complete_pdb,
+    _deposit,
     _heavy_atoms,
     _place,
     _same_stereo,
@@ -894,7 +896,26 @@ def _not_the_molecule(message: str) -> Refused:
                                  needs=["structure"])])
 
 
-def posed(pose: Path, itp: Path, out: Path) -> int:
+@dataclass
+class PoseRows:
+    """One-based pose rows in reference order, with None for regenerated H."""
+
+    count: int = 0
+    names: list[str] = field(default_factory=list)
+    copied: list[int | None] = field(default_factory=list)
+    alternatives: dict[int, list[int]] = field(default_factory=dict)
+
+    def target(self, ref: ArtifactRef) -> MappedAtoms:
+        rows = [None if i in self.alternatives else row
+                for i, row in enumerate(self.copied, 1)]
+        target = MappedAtoms.selected(ref, rows)
+        target.added = [i for i, row in enumerate(self.copied, 1) if row is None]
+        target.candidates = {i: group for i, group in self.alternatives.items() if group}
+        target.copied = {i: self.copied[i - 1] for i in self.alternatives}
+        return target
+
+
+def posed(pose: Path, itp: Path, out: Path, *, rows: PoseRows | None = None) -> int:
     """Another pose of a parametrised molecule written as coordinates its ``.itp`` reads, so
     two poses run on one set of atom types and charges: ``out``, a .gro in nm of the .itp's
     atoms in its order under its names. ``pose`` is a .pdb (Å) or a .gro (nm) of the same
@@ -950,8 +971,9 @@ def posed(pose: Path, itp: Path, out: Path) -> int:
     positions = np.zeros((len(names), 3))
     own = {names[i] for i in heavy}
     light = set(names) - own
-    found = [(n, el, xyz) for n, el, xyz in atoms
-             if (el not in ("H", "D") if el is not None else n not in light)]
+    heavy_rows = [i for i, (n, el, _) in enumerate(atoms, 1)
+                  if (el not in ("H", "D") if el is not None else n not in light)]
+    found = [atoms[i - 1] for i in heavy_rows]
     state = _heavy_atoms(mol)
     for k, atom in enumerate(state.GetAtoms()):
         atom.SetIntProp("_itp_heavy", k)
@@ -980,8 +1002,19 @@ def posed(pose: Path, itp: Path, out: Path) -> int:
             "bonded as its molecule's, and a .gro states no elements to match them by "
             "the molecule's graph: give the pose as a .pdb")
     else:
-        laid = _place(state, perceived([(n, ATOMIC_NUMBER.get(el, 0), xyz)
-                                        for n, el, xyz in found], pose.name), "LIG")
+        pose_graph = perceived([(n, ATOMIC_NUMBER.get(el, 0), xyz)
+                                for n, el, xyz in found], pose.name)
+        assignments = None
+        if rows is not None:
+            # The writer uses perceived connectivity. Only a complete, stated
+            # graph can witness the correspondence when names did not match.
+            deposited, _, bonds = _deposit(pose)
+            if (all(a.element_stated for a in deposited)
+                    and len({a.serial for a in deposited}) == len(found)
+                    and {frozenset(b) for b in bonds} == bonds_of(pose_graph)
+                    and len(bonds) == state.GetNumBonds()):
+                assignments = []
+        laid = _place(state, pose_graph, "LIG", assignments=assignments)
     # the pose's own hydrogens are kept only where every atom it names, hydrogens included,
     # is bonded as the molecule's: a hydrogen named as another atom's is not that atom's
     if (named_as_parametrised and len(where) == len(atoms) == len(names)
@@ -1012,6 +1045,18 @@ def posed(pose: Path, itp: Path, out: Path) -> int:
     shifts = positions / 10.0 - given.positions_nm
     coordinates.displaced(reference, {i + 1: tuple(shift) for i, shift in enumerate(shifts)},
                           out)
+    if rows is not None:
+        rows.names = list(given.names)
+        rows.count = len(atoms)
+        by_name = {n: i for i, (n, _, _) in enumerate(atoms, 1)}
+        rows.copied = [by_name.get(n) if not placed or n in own else None for n in names]
+        if not named_as_parametrised:
+            # _place returns its atoms in the pose's heavy-atom order.
+            for k, i in enumerate(heavy):
+                rows.copied[i] = heavy_rows[at[k]]
+                possible = sorted({heavy_rows[m[k]] for m in assignments or ()})
+                if len(possible) != 1:
+                    rows.alternatives[i + 1] = possible
     return placed
 
 

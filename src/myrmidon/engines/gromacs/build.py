@@ -63,7 +63,7 @@ from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import manifest_location, system_manifest
 from myrmidon.engines.gromacs import system
 from myrmidon.engines.gromacs.common import read_gro_info, run_gmx, stage_topology
-from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
+from myrmidon.engines.gromacs.complex import Component, Refusal, assemble, assembly_target
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, molecule_layout, parse_itp_atoms
 from myrmidon.engines.gromacs.manifest import (
@@ -719,7 +719,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
             return stop("components", made.summary, found=made.findings)
         gro, top = made.gro, made.top
         if CALL_EVENT.get():
-            copies.append(copy_target(ctx, gro, made.sources))
+            target, pose_maps = assembly_target(ctx, made, components)
+            copies.append(target)
+            written.extend((ws.root / ref.path, ref.role) for ref in pose_maps)
         findings += made.findings
         if made.net_charge is not None:
             charge = made.net_charge

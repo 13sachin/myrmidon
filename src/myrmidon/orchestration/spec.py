@@ -203,7 +203,8 @@ def _reused(ws, tool: str, params: dict, *, auto_walltime: bool = False) -> list
             continue
         result = view.collections.get(event.event_id) if event.event_id in submitted else event
         if result and result.ok and result.outputs and all(
-                held(ref) for ref in [*event.inputs, *result.inputs, *result.outputs]):
+                held(ref) for ref in [*event.inputs, *result.inputs, *result.outputs]
+                if ref.role != "atom_mapping"):
             return result.outputs
     return None
 

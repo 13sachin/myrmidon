@@ -28,7 +28,10 @@ from typing import Literal
 import numpy as np
 from pydantic import BaseModel
 
+from myrmidon.core.artifacts import ArtifactRef, sha256_file
+from myrmidon.core.contracts import AtomMapping, AtomRange, Contract, MappedAtoms, Produces
 from myrmidon.core.observation import Observation, failed
+from myrmidon.core.provenance import CALL_EVENT
 from myrmidon.core.tool import ToolContext, recorded
 
 #: the ChimeraX commands that place one placement on the work map (``#1``) and save it in
@@ -255,6 +258,7 @@ def rigid_placement(ctx: ToolContext, run: Path, work_map: Path,
     ``rotation`` and ``translation`` (Å), and the script, which the step records among its
     inputs."""
     from myrmidon.engines import process
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms
 
     given, placed = run / "given", run / "placed"
     given.mkdir(exist_ok=True)
@@ -272,8 +276,9 @@ def rigid_placement(ctx: ToolContext, run: Path, work_map: Path,
     if done.returncode != 0:
         raise RuntimeError(f"ChimeraX exited {done.returncode}: {done.stderr[-400:]}")
     out = {}
-    for name, (_, _, xyz, _, heavy) in placements.items():
-        _, fitted = _atoms(placed / f"{name}.pdb")
+    for name, (names, elements, xyz, _, heavy) in placements.items():
+        saved = placed / f"{name}.pdb"
+        _, fitted = _atoms(saved)
         if len(fitted) != len(heavy):
             raise RuntimeError(f"ChimeraX saved {len(fitted)} atoms of {name}, not "
                                f"{len(heavy)}")
@@ -281,8 +286,15 @@ def rigid_placement(ctx: ToolContext, run: Path, work_map: Path,
             rotation, translation = rigid_transform(xyz[heavy], fitted)
         except RuntimeError as exc:
             raise RuntimeError(f"{name}: {exc}") from exc
+        # A rigid fit alone cannot detect an exchange of symmetric atoms.
+        # Require the unique names and serials sent to the fitter in that order.
+        read = parse_pdb_atoms(saved.read_text(errors="replace"))
+        atoms, models, _ = read.value
+        identifiers = [(k, names[i], elements[i].upper()) for k, i in enumerate(heavy, 1)]
+        verified = (not read.unread and models == 1 and len({names[i] for i in heavy}) == len(heavy)
+                    and identifiers == [(a.serial, a.name, a.element) for a in atoms])
         out[name] = {"positions": xyz @ rotation.T + translation, "rotation": rotation,
-                     "translation": translation}
+                     "translation": translation, "verified_order": verified}
     return out, script
 
 
@@ -355,7 +367,8 @@ def model_resolution(work, stated) -> dict:
     return {"a": float(stated), "basis": RESOLUTION_BASIS["stated"]}
 
 
-@recorded("ligand_placement_assessment")
+@recorded("ligand_placement_assessment", contract=Contract(
+    produces=(Produces("structure", mapped_by="atom_mapping"),)))
 def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     """A ligand placement's assessment on the work map (this module's flow), written to
     ``assessment.json`` in a directory of its own per request: the maps' hashes and the work map's
@@ -369,7 +382,6 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     import hashlib
 
     from myrmidon.core.access import SessionPolicy, require_unsealed
-    from myrmidon.core.artifacts import ArtifactRef, sha256_file
     from myrmidon.core.tool import Refused
     from myrmidon_study import poses
 
@@ -384,6 +396,8 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     work = poses.read_map(work_path)
     graph, source = chemistry(ws, params.smiles, params.itp)
     names = sorted(params.candidates)
+    sources = {n: ArtifactRef.from_path(ws.resolve(path), "structure", root=ws.root)
+               for n, path in params.candidates.items()}
     read = {n: ligand_atoms(ws.resolve(params.candidates[n]), named_elements(graph))
             for n in names}
     try:
@@ -465,12 +479,33 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     # edited receptor or candidate at the same path is never served the earlier record: it
     # is assessed again into the same directory, rewriting assessment.json, and a mandate
     # pinning the earlier bytes then finds no record (``scoring.assessed`` gives None)
-    inputs = [ArtifactRef.from_path(p, role, root=ws.root) for p, role in (
-        (ws.resolve(params.receptor), "structure"),
-        *((ws.resolve(path), "structure") for path in params.candidates.values()),
-        *(((ws.resolve(params.itp), "topology"),) if params.itp and not params.smiles
-          else ()),
-        (work_path, "density_map"), (script, "script"))]
+    inputs = [ArtifactRef.from_path(ws.resolve(params.receptor), "structure", root=ws.root),
+              *sources.values()]
+    if params.itp and not params.smiles:
+        inputs.append(ArtifactRef.from_path(ws.resolve(params.itp), "topology", root=ws.root))
+    inputs.extend([ArtifactRef.from_path(work_path, "density_map", root=ws.root),
+                   ArtifactRef.from_path(script, "script", root=ws.root)])
+    products = {n: ArtifactRef.from_path(p, "structure", root=ws.root)
+                for n, p in fitted.items()}
+    maps = []
+    for name in names:
+        if not placed[name]["verified_order"]:
+            continue
+        atom_names, _, _, resnames = read[name]
+        source = sources[name]
+        count = len(atom_names)
+        target = MappedAtoms(target=products[name], parameters=[], ranges=[
+            AtomRange(source_start=1, target_start=1, count=count)])
+        mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(),
+                              source=source, source_atoms=count,
+                              source_event=ws.ledger.producer(source),
+                              supplied=ws.ledger.last_output(source.path) is None,
+                              molecule=resnames[0], atom_names=atom_names, targets=[target])
+        try:
+            maps.append(mapping.write(fitted_dir, ws.root, label=name))
+        except OSError:
+            # No data lost: the fit and its score are independent of atom evidence.
+            continue
     kept = {n: sum(c == n for c, _, _ in made.values()) for n in names}
     return Observation(
         ok=True, summary=f"assessed {len(names)} candidates and {len(made)} decoys on "
@@ -478,8 +513,7 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
         "kept by candidate: " + ", ".join(
             f"{n} {_score(scores[n].correlation)} ({kept[n]} decoys)" for n in names),
         artifacts=[ArtifactRef.from_path(path, "measurement_data", root=ws.root),
-                   *(ArtifactRef.from_path(p, "structure", root=ws.root)
-                     for p in fitted.values())],
+                   *products.values(), *maps],
         inputs=inputs)
 
 

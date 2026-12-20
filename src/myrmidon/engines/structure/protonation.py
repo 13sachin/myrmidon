@@ -124,7 +124,7 @@ def _refused(id: str, message: str, details: dict | None = None):
         details=details or {})])
 
 
-def _place(graph, reference, resname: str):
+def _place(graph, reference, resname: str, *, assignments: list | None = None):
     """``graph`` (a state: its heavy atoms, formal charges and hydrogens) on ``reference``
     (heavy atoms named and at the deposited coordinates): matched exactly (same charge and
     hydrogens on each atom), else on elements and connectivity alone; matches restricted
@@ -147,8 +147,8 @@ def _place(graph, reference, resname: str):
     def agree(found) -> list:
         return [m for m in found if all(m[i] == j for i, j in kept.items())]
 
-    exact = [m for m in reference.GetSubstructMatches(state, uniquify=False,
-                                                      maxMatches=_MAX_MATCHES)
+    found = reference.GetSubstructMatches(state, uniquify=False, maxMatches=_MAX_MATCHES)
+    exact = [m for m in found
              if all(reference.GetAtomWithIdx(j).GetFormalCharge()
                     == state.GetAtomWithIdx(i).GetFormalCharge()
                     and reference.GetAtomWithIdx(j).GetTotalNumHs()
@@ -181,6 +181,19 @@ def _place(graph, reference, resname: str):
     placed.AddConformer(conformer, assignId=True)
     made = placed.GetMol()
     _same_stereo(state, made)
+    if assignments is not None and max(len(found), len(free)) < _MAX_MATCHES:
+        # Keep the writer's first match. A different match contributes to the
+        # correspondence only if the same stereo check accepts its coordinates.
+        assignments.append(matches[0])
+        for match in matches[1:]:
+            other = Chem.Mol(made)
+            for i, j in enumerate(match):
+                other.GetConformer().SetAtomPosition(i, position.GetAtomPosition(j))
+            try:
+                _same_stereo(state, other)
+            except Refused:  # No data lost: this match contradicts the specified stereo.
+                continue
+            assignments.append(match)
     made = _ordered(Chem.RenumberAtoms(made, sorted(range(len(matches[0])),
                                                     key=lambda i: matches[0][i])))
     if kept:

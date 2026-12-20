@@ -327,3 +327,50 @@ def test_uncompiled_conversion_keeps_its_own_layout(ws_ctx):
     assert manifest.status == "unresolved"
     answer = _origin(ws_ctx, "protein A:1 N", product=made, output=made.structure)
     assert answer["status"] == "exact" and answer["origins"][0]["row"] == 3
+
+
+@pytest.mark.parametrize("bonds", [True, False], ids=["symmetric", "no-connectivity"])
+def test_pose_graph_correspondence(ws_ctx, origin_selections, monkeypatch, bonds):
+    """The row the writer copied can be known even when the correspondence is not."""
+    from tests.workflow import test_atom_witness as witness
+
+    protein = stages._origin_build(ws_ctx, origin_selections[0], "OE2")
+    _, _, ligand = witness._select_copy(ws_ctx, monkeypatch)
+    par = witness._parameterize(ws_ctx, ligand)
+    _, _, pose = witness._select_copy(ws_ctx, monkeypatch, "pose.pdb")
+    ws = ws_ctx.workspace
+    renamed = ws.root / "other.pdb"
+    text = ws.resolve(pose).read_text().replace("C1 ", "X1 ").replace("C3 ", "X3 ")
+    renamed.write_text(text if bonds else text.split("CONECT")[0] + "END\n")
+    made = witness._assembly(ws_ctx, protein, par, renamed.name)
+    again = witness._reopen(ws_ctx)
+    output = next(a.path for a in made.artifacts if a.path.endswith("_pose.gro"))
+    position = witness._aspect(again, made, output, "LIG#1 C1", "position")
+    if bonds:
+        witness._ambiguous(position, {1, 4})
+    else:
+        stages._unknown(position, "complex_assemble")
+    assert position["evidence"][0]["copied_row"] in (1, 4)
+    parameter = witness._aspect(again, made, output, "LIG#1 C1", "parameter")
+    assert parameter["origins"][0]["serial"] == 41
+    assert (parameter["origin"], parameter["other_origin"]) == ("parameter", "position")
+
+
+def test_fitted_candidate_origins(ws_ctx, monkeypatch):
+    from tests.workflow import test_atom_witness as witness
+
+    from myrmidon.orchestration.spec import _reused
+
+    pose, made, record = witness._assessment(ws_ctx, monkeypatch)
+    output = record["placement"]["fitted"]["b"]["path"]
+    again = witness._reopen(ws_ctx)
+    answer = _origin(again, "LIG#1 C1", product=made, output=output)
+    stages._exact(again, answer, {"sha256": witness._sha(pose), "row": 4, "serial": 84},
+                  made.provenance_id)
+    assert (answer["origin"], answer["other_origin"]) == ("position", "parameter")
+    stages._unknown(witness._aspect(again, made, output, "LIG#1 C1", "parameter"),
+                    "ligand_placement_assessment")
+
+    event = ws_ctx.workspace.ledger.get(made.provenance_id)
+    _mapping(again, made, output).unlink()
+    assert _reused(again.workspace, event.tool, event.params) is not None

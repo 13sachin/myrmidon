@@ -620,7 +620,6 @@ def _placed(ctx, monkeypatch, protein):
 
 
 # Step 5: parameter and position roots can be different files and rows.
-@pytest.mark.xfail(strict=True, reason="Step 5: position and parameter origins are missing")
 def test_step5_placed_origins(ws_ctx, origin_selections, monkeypatch):
     protein = _origin_build(ws_ctx, origin_selections[0], "OE2")
     source, pose, par, made = _placed(ws_ctx, monkeypatch, protein)
@@ -634,7 +633,6 @@ def test_step5_placed_origins(ws_ctx, origin_selections, monkeypatch):
            _aspect(again, made, output, "LIG#1 C1", "parameter")["evidence"]}
 
 
-@pytest.mark.xfail(strict=True, reason="Step 5: placed position origin is missing")
 def test_step5_real_placement(ws_ctx, discovered, monkeypatch):
     # Real protein build before the real assembly/placement writer, with local ligand data.
     _, protein = _real_protein(ws_ctx, discovered, combined=True)

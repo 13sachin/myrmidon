@@ -190,6 +190,27 @@ a written GRO unit. With no copied positions, a complete graph comparison
 retains all possible source rows in `candidates`. An unfinished search, missing
 evidence or conflicting rows leave the correspondence unknown.
 
+For a placed molecule, ask `study_ledger(what="atom_origin", event=…, output=…,
+atom="LIG#1 C1", origin="position")` for the coordinate or use `origin="parameter"`
+for the row of the molecule definition. The answer names the requested `origin`
+(position by default) and the `other_origin` available to ask for. They follow
+the same maps independently. A target's optional `parameters` replaces its
+coordinate mapping with ranges into the parameter sources. An empty list means
+the operation supplied no parameter correspondence. Without the field the
+ordinary correspondence applies.
+
+Assembly preserves the row order of each included ITP, including for newly
+placed hydrogens whose positions are `created`. A reconstructed pose records
+the input rows read by name or by the graph matcher. For nonunique matches,
+`candidates` lists all supported rows. The optional `copied` table records
+the row actually used, reported as `copied_row` in the evidence. It does not
+resolve ambiguity or fill a gap if the input graph or search is incomplete.
+
+A rigid fit has a position map only when the ordered heavy atoms retain their
+unique names, serials and elements through fitting. The writer applies that
+transform to all candidate rows in their original order. A fit alone supplies
+no parameters. Each such map has its own output label in the file name.
+
 **An approval** is an event with `tool` `mandate_approve` (above, under the mandate).
 
 ## A system's manifest

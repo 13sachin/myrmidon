@@ -30,8 +30,18 @@ import numpy as np
 from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.contracts import Contract, Produces, new_atoms
+from myrmidon.core.contracts import (
+    AtomMapping,
+    AtomRange,
+    AtomSource,
+    Contract,
+    MappedAtoms,
+    Produces,
+    new_atoms,
+)
+from myrmidon.core.manifest import spans
 from myrmidon.core.observation import Observation, refused
+from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS
 from myrmidon.core.tool import Refused, ToolContext, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.common import read_gro_info, stage_topology
@@ -41,8 +51,8 @@ from myrmidon.engines.gromacs.itp import (
     molecule_layout,
     parse_itp_atoms,
 )
-from myrmidon.engines.gromacs.ligand import heavy_by_molecule, parametrised_beside, posed
-from myrmidon.engines.gromacs.manifest import copy_target, publish_copies
+from myrmidon.engines.gromacs.ligand import PoseRows, heavy_by_molecule, parametrised_beside, posed
+from myrmidon.engines.gromacs.manifest import copy_source, copy_target, publish_copies
 from myrmidon.engines.gromacs.prep import structure_input
 from myrmidon.engines.gromacs.system import coupling_groups, forcefield, restraint_defines
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
@@ -100,7 +110,7 @@ class Assembly:
     unresolved: list[str] = field(default_factory=list)
     includes: list[Path] = field(default_factory=list)
     #: each pose's coordinates as written in its molecule's atom order
-    posed: list[Path] = field(default_factory=list)
+    posed: dict[Path, PoseRows] = field(default_factory=dict)
     #: what the placement noticed and let run (a component out of contact)
     findings: list[Finding] = field(default_factory=list)
 
@@ -275,7 +285,7 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
     blocks: list[tuple[str, str, str | None, str]] = []
     placed: list[Placed] = []
     coords: list[tuple[str, Path]] = []
-    posed_files: list[Path] = []
+    posed_files: dict[Path, PoseRows] = {}
     defined: dict[str, str] = {}  # each component's moleculetype, by its definition
     near, near_labels = _host_heavy(host_gro, host_text)
     noticed: list[Finding] = []
@@ -339,7 +349,8 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
             nth = 1 + sum(m == molecule for m, _ in coords)
             structure = stage / (f"{molecule}_pose" + (f"_{nth}" if nth > 1 else "") + ".gro")
             try:
-                hydrogens_placed = posed(c.structure, c.itp, structure)
+                rows = PoseRows()
+                hydrogens_placed = posed(c.structure, c.itp, structure, rows=rows)
             except Refused as exc:  # No data lost: the reason is the refusal's finding
                 return Refusal(f"{c.label}'s pose is not laid on its .itp's atoms", [itp_block(
                     "COMPLEX_LIGAND_ATOM_ORDER", f"{c.structure.name} ({c.label}) is not "
@@ -349,7 +360,7 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                 return Refusal(f"{c.label}'s pose was not written", [itp_block(exc.code,
                                                                                 str(exc))])
             coordinates = gro.read(structure)
-            posed_files.append(structure)
+            posed_files[structure] = rows
         if isinstance(coordinates, gro.GroUnread):
             return Refusal(f"{c.label}'s coordinates are unread", [itp_block(
                 "READER_DATA_UNREAD", f"{c.structure.name} ({c.label}): {coordinates.reason}",
@@ -468,6 +479,47 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                     posed_files, noticed)
 
 
+def assembly_target(ctx, made: Assembly, components: list[Component]
+                    ) -> tuple[MappedAtoms, list[ArtifactRef]]:
+    """Bind the written coordinate blocks and their separate, in-order ITP rows."""
+    ws = ctx.workspace
+    target = copy_target(ctx, made.gro, made.sources)
+    first = len(made.sources) - len(components)
+    target.parameters = target.ranges[:first]
+    maps = []
+    definitions = {}
+    for part, placed, (path, count), block in zip(
+            components, made.placed, made.sources[first:], target.ranges[first:], strict=True):
+        # Copies share the definition actually included in the topology.
+        itp = definitions.setdefault(placed.molecule, part.itp)
+        source = next((a for a in CALL_INPUTS.get() if ws.root / a.path == itp), None)
+        parameters = []
+        if source:
+            producer = ws.ledger.producer(source.model_copy(update={"role": "itp"}))
+            parent = AtomSource(source=source, source_atoms=count, source_event=producer)
+            parameters.append(AtomRange(source_start=1, target_start=1, count=count,
+                                        parent=parent))
+            target.parameters.append(parameters[0].model_copy(
+                update={"target_start": block.target_start}))
+        rows = made.posed.get(path)
+        if rows is None:
+            continue
+        position = copy_source(ctx, part.structure, rows.count)
+        position.supplied = ws.ledger.last_output(position.source.path) is None
+        pose = rows.target(block.parent.source)
+        pose.parameters = parameters
+        mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(),
+                              **position.model_dump(), targets=[pose], molecule=placed.molecule,
+                              atom_names=rows.names, omitted=spans(
+                                  set(range(1, rows.count + 1)).difference(rows.copied)))
+        try:
+            maps.append(mapping.write(path.parent, ws.root, label=path.stem))
+        except OSError:
+            # No data lost: assembly still has its ITP rows and the product itself.
+            continue
+    return target, maps
+
+
 class ComplexRequest(BaseModel):
     """A polymer assembled with its components into one system."""
 
@@ -546,7 +598,8 @@ def assemble_complex(ctx: ToolContext, p: ComplexRequest) -> Observation:
     one = made.placed[0] if len(made.placed) == 1 else None
     root = ctx.workspace.root
     carry_residue_map([protein_gro, protein_top], [made.gro, made.top])
-    mapping = publish_copies(ctx, made.top, [copy_target(ctx, made.gro, made.sources)])
+    target, pose_maps = assembly_target(ctx, made, components)
+    mapping = publish_copies(ctx, made.top, [target])
     return Observation(
         ok=True,
         summary=f"Complex assembled: {made.host_atoms} polymer atoms + "
@@ -561,7 +614,7 @@ def assemble_complex(ctx: ToolContext, p: ComplexRequest) -> Observation:
                    ArtifactRef.from_path(made.top, "topology", root=root),
                    *(ArtifactRef.from_path(path, "itp", root=root) for path in made.includes),
                    *(ArtifactRef.from_path(path, "structure", root=root)
-                     for path in made.posed), mapping],
+                     for path in made.posed), *pose_maps, mapping],
         n_atoms=n_atoms,
         box_nm=box_nm,
         net_charge=made.net_charge,

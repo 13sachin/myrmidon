@@ -80,6 +80,11 @@ class MappedAtoms(BaseModel):
         default_factory=dict, exclude_if=lambda v: not v)
     copy_of: ArtifactRef | None = Field(default=None, exclude_if=lambda v: v is None)
 
+    #: Separate parameter rows in a placement. An empty list witnesses none.
+    parameters: list[AtomRange] | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: Row actually read where a graph match does not establish a unique assignment.
+    copied: dict[int, StrictInt] = Field(default_factory=dict, exclude_if=lambda v: not v)
+
     def block(self, ordinal: int) -> AtomRange | None:
         return next((b for b in self.ranges or () if b.contains(ordinal)), None)
 
@@ -144,6 +149,14 @@ class AtomMapping(AtomSource):
     def valid_ordinals(self):
         held = {}
         for target in self.targets:
+            for ordinal, row in target.copied.items():
+                supported = target.sources(ordinal)
+                if (not 1 <= row <= self.source_atoms
+                        or supported is not None and row not in supported):
+                    raise ValueError("copied atom outside the supported rows")
+        parameters = [MappedAtoms(target=t.target, ranges=t.parameters)
+                      for t in self.targets if t.parameters is not None]
+        for target in [*self.targets, *parameters]:
             special = [*target.added, *target.candidates, *(t for t, _ in target.exceptions)]
             if (len(set(special)) != len(special)
                     or any(s is not None and not 1 <= s <= self.source_atoms
@@ -186,9 +199,11 @@ class AtomMapping(AtomSource):
                 raise ValueError("identical target bytes have different correspondences")
         return self
 
-    def write(self, stage: Path, root: Path) -> ArtifactRef:
+    def write(self, stage: Path, root: Path, *, label: str = "") -> ArtifactRef:
         """Publish the producing event's map beside its outputs."""
-        suffix = f".{Path(self.topology.path).stem}" if self.topology else ""
+        if self.topology:
+            label = Path(self.topology.path).stem
+        suffix = f".{label}" if label else ""
         path = stage / f"{self.producer}{suffix}.atoms.json"
         with path.open("x") as stream:
             stream.write(self.model_dump_json())

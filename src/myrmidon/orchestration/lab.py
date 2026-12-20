@@ -982,6 +982,8 @@ class LedgerQueryRequest(BaseModel):
     output: str = Field(default="", description="structure or geometry on that event (atom_origin)")
     run: str = Field(default="", description="stage@root submission instead of event and output")
     atom: str = Field(default="", description=ATOM_NAMES)
+    origin: Literal["position", "parameter"] = Field(
+        default="position", description="Trace the coordinate or the parametrised atom row.")
 
 
 def _mapped_output(ws, policy, event, layout, output):
@@ -1123,6 +1125,8 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     from myrmidon.analysis.snapshots import select_snapshots
     from myrmidon.core.access import SessionPolicy
     from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.contracts import MappedAtoms
+    from myrmidon.core.lineage import kind_read
     from myrmidon.engines.structure.prepare import (
         deposit_origins,
         select_structure,
@@ -1140,7 +1144,9 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     evidence = []
 
     def answer(status, origins=(), **details):
-        return Observation(ok=True, record=False, summary=f"Atom origin {status}", status=status,
+        return Observation(ok=True, record=False, summary=f"Atom {request.origin} origin {status}",
+                           status=status, origin=request.origin,
+                           other_origin="parameter" if request.origin == "position" else "position",
                            origins=list(origins), evidence=evidence, **details)
 
     def unknown(reason):
@@ -1280,6 +1286,11 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 hop["source_ordinal"] = ordinal
                 atom = [ordinal]
                 continue
+            parameter_rows = request.origin == "parameter" and target.parameters is not None
+            if parameter_rows:
+                target = MappedAtoms(target=output, ranges=target.parameters)
+            elif ordinal in target.copied:
+                hop["copied_row"] = target.copied[ordinal]
             supported = [target.sources(i) for i in ordinals]
             if any(group is None for group in supported):
                 return unknown("The map has no correspondence for this row.")
@@ -1326,9 +1337,10 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                     return supplied(source, rows)
                 if not parent.source_event:
                     return unknown("No supplied origin or unique producer was recorded.")
+                role = "itp" if kind_read(event.tool, source.role) == "itp" else "structure"
                 event = ws.ledger.get(parent.source_event)
                 written = (source if source.role == "bonded_structure" else
-                           source.model_copy(update={"role": "structure"}))
+                           source.model_copy(update={"role": role}))
                 if not event or written not in event.outputs:
                     return unknown("The recorded producer did not write this source.")
         else:
