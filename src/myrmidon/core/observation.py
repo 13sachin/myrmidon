@@ -181,6 +181,8 @@ class Observation(BaseModel):
     provenance_id: str | None = None
     command: list[str] | None = None  # exact argv when a binary ran
     log_tail: str | None = None  # truncated, only on failure
+    # The recorded gate decision when the reply gives a more specific diagnosis.
+    recorded_error: ToolError | None = Field(default=None, exclude=True)
     # Harness-only hint, never model-visible: False = do not write a ledger
     # event for this call (unchanged job polls). Failures are always recorded.
     record: bool = Field(default=True, exclude=True)

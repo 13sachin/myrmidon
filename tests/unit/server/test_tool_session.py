@@ -391,6 +391,8 @@ def test_catalogue_preserves_call_signatures(ctx, profile):
 
 
 def test_schema_lookup_describes_only_offered_tools_and_cannot_act(ws_ctx):
+    from myrmidon.orchestration.roles import Journal
+
     before = list(ws_ctx.workspace.ledger.events())
     work = task(ws_ctx, "lead")
     lookup = {"kind": "schema", "query": "decision_record"}
@@ -413,9 +415,17 @@ def test_schema_lookup_describes_only_offered_tools_and_cannot_act(ws_ctx):
         action = call("decision_record", CHOICE)
         assert action.ok and request.channel.provenance_ids == [action.provenance_id]
         assert ws_ctx.workspace.ledger.get(action.provenance_id).tool == "decision_record"
-    with tool_session(ws_ctx, task(ws_ctx, "critic"), Event()) as request:
+
+    journal = Journal(ws_ctx.workspace.state_dir / "transcripts" / "lead.jsonl")
+    critic = replace(task(ws_ctx, "critic"), journal=journal)
+    with tool_session(ws_ctx, critic, Event()) as request:
         denied = request.channel.call("catalog_lookup", lookup)
         assert not denied.ok and denied.tool_schema is None
+        assert denied.error.code == "UNKNOWN_TOOL"
+        event = ws_ctx.workspace.ledger.get(denied.provenance_id)
+        assert event.error.code == "ASSIGNMENT_SCOPE"
+        receipt, = journal.events()
+        assert receipt["refusal"] == {**event.error.model_dump(), "argument_names": sorted(lookup)}
     assert call("catalog_lookup", lookup).error.code == "ASSIGNMENT_REVOKED"
     assert REGISTRY.call("catalog_lookup", ws_ctx, lookup).failure == "invalid_params"
 

@@ -132,7 +132,6 @@ def test_step3_script_outcome(script_error):
     assert reply["ok"] is False and reply["error"]["code"] == code
 
 
-@gap(3, "show the missing argument in a valid script_run call")
 def test_step3_script_example(script_error):
     reply, code = script_error
     explanation = reply["error"]["message"].lower()
@@ -168,7 +167,6 @@ def test_step3_schema_outcomes(call):
     assert denied["ok"] is False and denied["error"]["code"] == "ASSIGNMENT_SCOPE"
 
 
-@gap(3, "distinguish a wrong tool name from a permission refusal")
 def test_step3_unknown_name(call):
     reply = schema(call, "ligand_placement")
     assert not re.search("SCOPE|PERMISSION|DENIED|FORBIDDEN|UNAUTHORIZED", reply["error"]["code"])

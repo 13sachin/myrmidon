@@ -17,6 +17,7 @@ A finding is one of three kinds, by its class:
 
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
@@ -24,6 +25,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     computed_field,
 )
 
@@ -66,6 +68,23 @@ class Precondition(Finding):
     """The call cannot run as made."""
 
     kind: ClassVar[Severity] = "block"
+    _arguments: str = PrivateAttr(default="")
+
+    def with_call(self, request: BaseModel, *keep: str, **replace: str | None) -> Precondition:
+        """Show a repair using the request schema. Keep supplied arguments by name only.
+        A missing value is a placeholder unless the caller supplies a known choice."""
+        supplied = request.model_fields_set.intersection(keep)
+        self._arguments = ", ".join(
+            f"{key}={json.dumps(replace[key]) if replace.get(key) is not None else key}"
+            for key in type(request).model_fields if key in supplied or key in replace)
+        return self
+
+    def call_form(self, name: str) -> str:
+        """The example belongs to the reply alone, never to the recorded finding."""
+        if not self._arguments:
+            return ""
+        label = "Call form (substitute your values)" if self.needs else "Example"
+        return f"\n{label} `{name}({self._arguments})`"
 
 
 class Theirs(Finding):

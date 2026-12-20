@@ -676,14 +676,20 @@ class ToolRegistry:
                     continue
         return sorted(out, key=lambda pair: pair[0])
 
-    def refuse(self, name: str, ctx: ToolContext, arguments: dict, finding: Finding) -> Observation:
-        """Record a refusal before even an unregistered name can reach a step."""
+    def refuse(self, name: str, ctx: ToolContext, arguments: dict, finding: Finding, *,
+               shown: Precondition | None = None) -> Observation:
+        """Record the scope decision before showing a more specific diagnosis, if supplied."""
         obs = _refusal(name, [finding], [])
         event = CALL_EVENT.set(new_event_id())
         try:
             _record(ctx, name, arguments, obs, [], [], duration_s=0.0, kind="gate_refused")
         finally:
             CALL_EVENT.reset(event)
+        if shown is not None:
+            reply = _refusal(name, [shown], obs.findings[1:])
+            reply.recorded_error = obs.error
+            reply.provenance_id = obs.provenance_id
+            return reply
         return obs
 
     def call(self, name: str, ctx: ToolContext, raw_params: dict) -> Observation:
@@ -804,6 +810,8 @@ def _refusal(name: str, stopping: list[Finding],
     """A call that did not run: the stopping finding as the error, and every finding."""
     obs = refused([*stopping, *rest], failure="gate_refused",
                   summary=f"{name} refused: " + " ".join(f.message for f in stopping))
+    if isinstance(stopping[0], Precondition):
+        obs.summary += stopping[0].call_form(name)
     if stopping[0].severity == "warn" and not stopping[0].suggestion:
         obs.error.hint = ("the researcher's to accept: say what it is and what it costs, "
                           "and end the turn")
