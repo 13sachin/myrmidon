@@ -28,6 +28,7 @@ from myrmidon.tools.profiles import (
     tool_schemas,
 )
 
+DRAIN_SECONDS = 2.0
 PERSON_ACTIONS = frozenset({"approve", "mandate_approve", "allowance", "allowance_approve",
                             "answer", "inbox_answer"})
 PERSON_ONLY = "Only the researcher can perform this action."
@@ -185,6 +186,8 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     acted = False
 
     class Channel:
+        settled = False
+
         @property
         def provenance_ids(self):
             return provenance.copy()
@@ -269,10 +272,13 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
 
     session = replace(ctx, config=config, unattended=True, person=None, recovery=None,
                       page_chars=PAGE_CHARS, tool_scope=scope, actor=request.role)
+    channel = Channel()
     try:
-        yield replace(request, tools=_catalogue(offered), channel=Channel(),
+        yield replace(request, tools=_catalogue(offered), channel=channel,
                       result_limits=request.result_limits or {"page_chars": session.page_chars})
     finally:
         revoked.set()
-        with dispatch:
-            pass  # The admitted call has now recorded its result.
+        # An admitted action may already have committed. Never replay it on a timeout.
+        if dispatch.acquire(timeout=DRAIN_SECONDS):
+            channel.settled = True
+            dispatch.release()

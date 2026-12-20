@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from threading import Event
+from threading import Event, Timer
 from typing import Literal
 from uuid import uuid4
 
@@ -595,7 +595,9 @@ def assignment(ctx: ToolContext, role: Role, phase: str, instructions: str, task
         assigned_recovery=submission, assigned_stage=stage, unattended=True,
         tools=(), result_limits={}, channel=None, handoff=handoff, billed_tokens=billed_tokens,
         stop_on_wait=stop_on_wait, watch_event=watch_event, mandate_digest=mandate_digest,
-        limits=Limits(study_tokens, session_tokens, None, model_calls, None, None))
+        limits=Limits(study_tokens, session_tokens, ctx.config.session.max_uncached_tokens,
+                      model_calls, None, time.time() + (
+                          roles.OPERATOR_SECONDS if role == "operator" else roles.ROLE_SECONDS)))
 
 
 def review_request(ctx: ToolContext, snapshot: dict, *, prompt: str, images: bool,
@@ -771,6 +773,22 @@ def _tokens_once(transcript: Journal) -> int:
     return total + max(0, latest)
 
 
+def _interrupted_usage(events: list[dict]) -> dict[str, int]:
+    """Recover completed native attempts even if the final usage event was lost."""
+    counts = dict(prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_calls=0)
+    for event in events:
+        if event["kind"] == "model_call":
+            counts["model_calls"] += 1
+            reply = event.get("response") or event.get("held_response") or {}
+            usage = reply.get("usage") or {}
+            for key in ("prompt_tokens", "completion_tokens", "cached_tokens"):
+                counts[key] += usage.get(key) or 0
+            counts.pop("new_tokens", None)
+        elif event["kind"] == "usage" and "new_tokens" in event:
+            counts["new_tokens"] = event["new_tokens"]
+    return counts
+
+
 def tokens_used(directory: Path) -> int:
     """Count each transcript once, including legacy and interrupted model calls."""
     measured, reported = Counter(), Counter()
@@ -840,6 +858,69 @@ class Conductor:
         self.spec = spec
         self.start_lead = start_lead
         ctx.operator_events = self._operator_events
+        self._active: Event | None = None
+
+    def cancel(self) -> None:
+        """Signal the current assignment from an operator stop or host shutdown."""
+        active = self._active
+        if active is not None:
+            active.set()
+
+    def _remaining(self, request: RoleRequest) -> RoleRequest:
+        """Carry a failed attempt's unused allowance to its next runner only."""
+        events = self.journal.events()
+        last = next((e for e in reversed(events) if e["kind"] == "role_assignment"), None)
+        if not last or any(last[k] != getattr(request, k) for k in (
+                "role", "phase", "round", "review_digest", "assigned_job", "assigned_recovery")):
+            return request
+        record = next((e for e in reversed(events) if e["kind"] == "role_result"
+                       and e["assignment_id"] == last["assignment_id"]), None)
+        if not record or record["result"]["outcome"] != "failed":
+            return request
+        result = RoleResult(**record["result"])
+        previous, current = Limits(**last["limits"]), request.limits
+        held = record.get("reserved_tokens", 0)
+        billed = result.tokens + held
+        new = result.usage.get("new_tokens", result.tokens) + held
+        uncached = billed - result.usage.get("cached_tokens", 0)
+
+        def left(now, before, spent):
+            if before is None:
+                return now
+            balance = max(0, before - spent)
+            return min(now, balance) if now is not None else balance
+
+        limits = replace(current,
+                         model_calls=left(current.model_calls, previous.model_calls, result.calls),
+                         session_tokens=left(current.session_tokens, previous.session_tokens, new),
+                         uncached_tokens=left(current.uncached_tokens, previous.uncached_tokens,
+                                              uncached),
+                         output_tokens=left(current.output_tokens, previous.output_tokens,
+                                            result.usage["completion_tokens"] + held),
+                         deadline=left(current.deadline, previous.deadline, 0))
+        return replace(request, limits=limits,
+                       billed_tokens=left(request.billed_tokens, last["billed_tokens"], billed))
+
+    def _run_role(self, runner: Runner, request: RoleRequest, cancel: Event) -> RoleResult:
+        self._active = cancel
+        deadline = request.limits.deadline
+        alarm = Timer(max(0, deadline - time.time()), cancel.set) if deadline is not None else None
+        try:
+            if alarm:
+                alarm.start()
+            reply = runner.run(request, cancel)
+            result = reconcile(request, RoleResult(**vars(reply)))
+            if cancel.is_set() and result.outcome != "limit":
+                return replace(result, outcome="failed", reason="INTERRUPTED", final_text=None)
+            if result.reason == "deadline":
+                return replace(result, final_text=None)
+            return result
+        finally:
+            cancel.set()
+            self._active = None
+            if alarm:
+                alarm.cancel()
+                alarm.join()
 
     def _assign(self, request: RoleRequest, snapshot: dict | None = None, *,
                 recovery: pipeline.Advance | None = None) -> RoleResult:
@@ -847,6 +928,7 @@ class Conductor:
         if not request.mandate_digest and not snapshot and ws:
             mandate = mandates.read_mandate(ws)
             request = replace(request, mandate_digest=mandate.digest if mandate else None)
+        request = self._remaining(request)
         runner, request = self.bind(request)
         binding = request.binding
         self.journal.emit(
@@ -872,8 +954,9 @@ class Conductor:
                 request = replace(request, task=_operator_task(incident))
             cancel = _Cancellation()
             with roles.tool_session(self.ctx, request, cancel) as request:
-                reply = runner.run(request, cancel)
-            result = reconcile(request, RoleResult(**vars(reply)))
+                result = self._run_role(runner, request, cancel)
+            if not request.channel.settled:
+                result = replace(result, outcome="failed", reason="tool_unsettled", final_text=None)
             if result.stop == StopReason.JOB_STOPPED and not self._job_stopped(request, result):
                 result = replace(result, outcome="failed", reason="unverified_job_stop",
                                  final_text=None)
@@ -946,6 +1029,8 @@ class Conductor:
             return
         key = pending["assignment_id"]
         if settled:
+            if response.reason == "tool_unsettled":
+                return response
             tail = events[events.index(settled) + 1:]
             if (pending["role"] == "lead" and response.outcome == "limit"
                     and response.stop in BUDGET_STOPS
@@ -976,9 +1061,12 @@ class Conductor:
             limits = pending["limits"]
             reserved = min(limits["study_tokens"], pending["billed_tokens"]
                            or limits["session_tokens"])
-        interrupted = RoleResult("failed", "INTERRUPTED", None,
-                                 dict(prompt_tokens=0, completion_tokens=0),
-                                 pending.get("transcript_ref") or key, binding=binding)
+        ref = pending.get("transcript_ref")
+        tail = events[events.index(pending) + 1:]
+        if ref and Path(ref) != self.journal.path:
+            tail = Journal(Path(ref)).events()
+        interrupted = RoleResult("failed", "INTERRUPTED", None, _interrupted_usage(tail),
+                                 ref or key, binding=binding)
         self.journal.emit("role_result", assignment_id=key, role=pending["role"],
                           result=asdict(interrupted), reserved_tokens=reserved, jobs=replaced,
                           provenance_ids=[e.event_id for e in changes])
@@ -1049,9 +1137,12 @@ class Conductor:
         elif setup:
             record = next(e for e in events if e["kind"] == "role_result"
                           and e["assignment_id"] == setup["assignment_id"])
-            if "reserved_tokens" in record:
+            if record["result"]["reason"] == "INTERRUPTED" or "reserved_tokens" in record:
+                setup_ids = {ref for e in events if e["kind"] == "role_result"
+                             and e["result"]["binding"]["phase"] == "setup"
+                             for ref in e["provenance_ids"]}
                 committed = {e.tool for e in self.ctx.workspace.ledger.events()
-                             if e.ok and e.event_id in record["provenance_ids"]}
+                             if e.ok and e.event_id in setup_ids}
                 resume = {write_study_protocol.step.name, write_mandate.step.name} <= committed
             else:
                 resume = resume or record["result"]["outcome"] == "completed"

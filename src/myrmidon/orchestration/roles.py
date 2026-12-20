@@ -28,6 +28,7 @@ class Attachment:
 
 class ScopedTools(Protocol):
     provenance_ids: list[str]
+    settled: bool
 
     def call(self, name: str, arguments: dict) -> Observation: ...
 
@@ -158,6 +159,8 @@ class Journal:
         return out
 
 
+ROLE_SECONDS = 3600
+OPERATOR_SECONDS = 900
 OPERATOR_TOKEN_LIMIT = 250_000
 
 

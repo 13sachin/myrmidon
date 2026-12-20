@@ -43,7 +43,9 @@ from myrmidon.orchestration.continuation import (
 from myrmidon.orchestration.prompts import default_system_prompt, read_attachment
 from myrmidon.orchestration.roles import (
     BUDGET_STOPS,
+    OPERATOR_SECONDS,
     OPERATOR_TOKEN_LIMIT,
+    ROLE_SECONDS,
     RoleRequest,
     RoleResult,
     ScopedTools,
@@ -346,7 +348,7 @@ class AgentLoop:
         token_budget: int = 1_500_000,
         billed_budget: int | None = None,
         spend_limit: int | None = None,
-        wall_clock_s: float = 3600.0,
+        wall_clock_s: float = ROLE_SECONDS,
         transcript_dir: Path = Path("episodes"),
         completion_fn=None,
         unattended: bool = True,
@@ -387,7 +389,7 @@ class AgentLoop:
             opening = None
             max_turns = min(max_turns, OPERATOR_TURN_LIMIT)
             token_budget = min(token_budget, OPERATOR_TOKEN_LIMIT)
-            wall_clock_s = min(wall_clock_s, 900)
+            wall_clock_s = min(wall_clock_s, OPERATOR_SECONDS)
         self.ctx = ctx
         self.assigned_stage = assigned_stage
         self.assigned_submission = assigned_submission
@@ -738,6 +740,7 @@ class AgentLoop:
         transcript, messages = self.transcript, self.messages
         # the prompt and completion of the latest call, what of them it added to the
         # episode, what it was billed, and whether the allowance left has been stated
+        first_call = self._calls
         last_call, last_new, last_billed, told = 0, 0, 0, False
 
         while True:
@@ -809,6 +812,9 @@ class AgentLoop:
             waits = list(self.retry_waits)
             with self._watch_model() as stopped_jobs:
                 while True:
+                    if self._channel and self._calls - first_call >= self.max_turns:
+                        episode.stop_reason = StopReason.MAX_TURNS
+                        return
                     if cancel is not None and cancel.is_set():
                         raise KeyboardInterrupt
                     called = time.monotonic()
@@ -1239,6 +1245,8 @@ class NativeRunner:
         loop.spend_limit = request.limits.study_tokens
         loop.billed_budget = request.billed_tokens
         loop.wall_clock_s = request.wall_clock_s
+        if request.limits.deadline is not None:
+            loop.wall_clock_s = min(loop.wall_clock_s, request.limits.deadline - time.time())
         loop.stop_on_wait = request.stop_on_wait
         loop.mandate_digest = request.mandate_digest
         loop.assigned_submission = request.assigned_recovery
@@ -1255,6 +1263,7 @@ class NativeRunner:
             episode = loop.ask(request.task, parts, watch_event=request.watch_event, cancel=cancel)
         finally:
             loop._channel = None
+            loop.wall_clock_s = request.wall_clock_s
         stop = episode.stop_reason
         if request.review_digest and stop == StopReason.MAX_TURNS and episode.final_answer:
             # The last permitted call is reserved for the critic’s closing answer.

@@ -570,3 +570,109 @@ def test_resume_rejects_a_foreign_review_binding(study, tmp_path, monkeypatch):
     result = Script(ctx, [], tmp_path).resume(ctx)
     assert (result.status, result.blocker) == ("stopped", "assignment_mismatch")
     assert not result.critic_verdicts and not submissions
+
+
+def test_interrupted_lead_keeps_only_the_unused_allowances(study, tmp_path):
+    import time
+
+    ctx, files, _ = study
+    started = time.time()
+
+    class Interrupted(Script):
+        def run(self, request, cancel):
+            reply = super().run(request, cancel)
+            self.cancel = cancel
+            return replace(reply, outcome="failed", reason="INTERRUPTED",
+                           usage={**reply.usage, "new_tokens": 80}, final_text=None)
+
+    first = Interrupted(ctx, [([], "Incomplete.")], tmp_path)
+    assert conduct(ctx, recorded.QUESTION, runner=first, max_turns=10).status == "stopped"
+    later = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
+    assert later.resume(ctx).awaits_approval
+    before, = first.requests
+    after, review = later.requests
+    assert after.limits.model_calls == 9
+    assert after.limits.session_tokens == before.limits.session_tokens - 80
+    assert after.billed_tokens == before.billed_tokens - 150
+    assert after.limits.study_tokens == before.limits.study_tokens - 150
+    assert after.limits.uncached_tokens == ctx.config.session.max_uncached_tokens - 110
+    assert started < after.limits.deadline == before.limits.deadline
+    assert review.limits.uncached_tokens == ctx.config.session.max_uncached_tokens
+    assert first.cancel.is_set()
+
+
+@pytest.mark.parametrize("stop", ["cancel", "deadline"])
+def test_conductor_signals_the_running_assignment(ws_ctx, stop):
+    import time
+    from threading import Timer
+
+    from myrmidon.orchestration.conductor import Conductor, assignment
+    from myrmidon.orchestration.roles import Journal
+
+    class Wait:
+        def run(self, request, cancel):
+            assert cancel.wait(2)
+            return RoleResult("completed", "", "Late.", dict(prompt_tokens=0, completion_tokens=0),
+                              request.assignment_id)
+
+    conductor = Conductor(ws_ctx, journal=Journal(ws_ctx.workspace.state_dir / "lead.jsonl"),
+                          bind=lambda r: (Wait(), r))
+    work = assignment(ws_ctx, "lead", "setup", "", "", study_tokens=1000,
+                      session_tokens=500, model_calls=1)
+    if stop == "deadline":
+        work = replace(work, limits=replace(work.limits, deadline=time.time() + 0.1))
+    timer = Timer(0.2, conductor.cancel)
+    timer.start()
+    try:
+        result = conductor._assign(work)
+    finally:
+        timer.cancel()
+        timer.join()
+    assert (result.outcome, result.reason) == {
+        "cancel": ("failed", "INTERRUPTED"), "deadline": ("limit", "deadline")}[stop]
+    assert result.final_text is None
+
+
+def test_interrupted_native_call_charged_once_after_runner_change(study, tmp_path, monkeypatch):
+    from tests.unit.server.agent.test_loop import FakeMessage, scripted
+
+    from myrmidon.orchestration.roles import Journal
+    from myrmidon.server.agent.workflow import WorkflowRunner
+
+    ctx, files, _ = study
+    native = WorkflowRunner("fake", ctx, transcript_dir=ctx.workspace.state_dir / "transcripts",
+                            max_turns=10, lead_completion_fn=scripted(FakeMessage(content="Ready")))
+    emit = Journal.emit
+
+    def interrupt(self, kind, **payload):
+        emit(self, kind, **payload)
+        if kind == "usage":
+            raise SystemExit
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Journal, "emit", interrupt)
+        with pytest.raises(SystemExit):
+            native.run(recorded.QUESTION)
+    later = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
+    assert later.resume(ctx).awaits_approval
+    after = later.requests[0]
+    assert after.limits.model_calls == 9
+    assert after.limits.session_tokens == ctx.config.session.max_episode_tokens - 150
+    assert after.billed_tokens == ctx.config.session.max_episode_billed - 150
+    assert after.limits.study_tokens == ctx.config.session.max_tokens - 150
+
+
+def test_native_retry_cannot_spend_another_call(ws_ctx, tmp_path, monkeypatch):
+    from myrmidon.server.agent.workflow import WorkflowRunner
+
+    attempts = []
+
+    def unavailable(**kwargs):
+        attempts.append(1)
+        raise TimeoutError
+
+    monkeypatch.setattr("myrmidon.server.agent.loop.MODEL_RETRY_WAITS_S", (0,))
+    runner = WorkflowRunner("fake", ws_ctx, transcript_dir=tmp_path, max_turns=1,
+                            lead_completion_fn=unavailable)
+    runner.run(recorded.QUESTION)
+    assert len(attempts) == 1
