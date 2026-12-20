@@ -145,6 +145,26 @@ def test_assignment_refusals_preserve_diagnostics_without_inputs(ws_ctx, role_ca
     assert refusal.event_id == events[2]["provenance_id"]
 
 
+def test_schema_delivery_is_per_tool_and_assignment(role_calls):
+    invalid = ("protocol_write", {"stages": 42})
+    other = ("protocol_write", {"system_files": 42})
+    lookup = ("catalog_lookup", {"kind": "schema", "query": "protocol_write"})
+    read = ("catalog_lookup", {"kind": "schema", "query": "file_read"})
+    received, events = role_calls([invalid, other, read, ("file_read", {}), lookup, invalid,
+                                   lookup, other])
+    first, second, file_schema, missing, again, third, repeated, fourth = map(json.loads, received)
+    assert first["tool_schema"]["name"] == "protocol_write"
+    assert file_schema["tool_schema"]["name"] == "file_read"
+    assert again["tool_schema"] == repeated["tool_schema"] == first["tool_schema"]
+    assert all("tool_schema" not in r for r in (second, missing, third, fourth))
+    assert third["error"]["message"] == first["error"]["message"] != second["error"]["message"]
+    assert second["error"] == fourth["error"]
+    assert third["error"]["hint"] != first["error"]["hint"]
+    assert events[5]["refusal"]["hint"] == third["error"]["hint"]
+    fresh, _ = role_calls([invalid])
+    assert json.loads(fresh[0])["tool_schema"] == first["tool_schema"]
+
+
 @pytest.mark.parametrize("mode,outcome,reason", [
     ("normal", "completed", ""), ("wait", "waiting_for_person", "Decision required"),
     ("crash", "failed", "exit"), ("hang", "failed", "timeout"),

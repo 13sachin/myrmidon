@@ -467,17 +467,22 @@ def test_native_schema_delivery_and_repeated_lookup(ws_ctx, tmp_path):
     assert invalid["data"]["tool_schema"]["parameters"] == schema
     for _, results in sent[2:]:
         # A refusal still explains its error even when a later call supplies the schema.
-        detail, = [r for r in results if "tool_schema" in r.get("data", {})]
-        assert detail["data"]["tool_schema"]["parameters"] == schema
+        detail, = [r["data"]["tool_schema"] for r in results
+                   if r.get("data", {}).get("tool_schema", {}).get("name") == "protocol_write"]
+        assert detail["parameters"] == schema
         assert all(r["error"]["code"] == "INVALID_PARAMS" for r in results if not r["ok"])
     assert len(sent[2][1]) == 3
-    assert len(sent[3][1]) == 4
-    assert sent[3][1][-1]["data"]["tool_schema"]["parameters"] == schema
+    assert len(sent[3][1]) == 5
+    later = sent[3][1][-2:]
+    assert all("tool_schema" not in r.get("data", {}) for r in later)
+    assert all(r["error"]["hint"] != invalid["error"]["hint"] for r in later)
+    # An explicit lookup returns even a schema that also fits in the catalogue.
+    assert sent[4][1][-2]["data"]["tool_schema"]["name"] == "file_read"
     assert all(len(results) == 7 for _, results in sent[4:])
-    # The original results, including the refusal for an already visible tool, stay intact.
+    # The channel itself sends one automatic copy, even before history is compacted.
     original = [json.loads(m["content"]) for m in runner.loop.messages if m["role"] == "tool"]
-    assert [r["data"]["tool_schema"]["name"] for r in original if not r["ok"]] == [
-        "protocol_write", "protocol_write", "protocol_write", "file_read"]
+    assert [r.get("data", {}).get("tool_schema", {}).get("name")
+            for r in original if not r["ok"]] == ["protocol_write", None, None, "file_read"]
     action, = list(ws_ctx.workspace.ledger.events())[len(before):]
     assert action.tool == "decision_record" and action.ok
 

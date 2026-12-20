@@ -32,6 +32,8 @@ from myrmidon.tools.profiles import (
 PERSON_ACTIONS = frozenset({"approve", "mandate_approve", "allowance", "allowance_approve",
                             "answer", "inbox_answer"})
 PERSON_ONLY = "Only the researcher can perform this action."
+SCHEMA_REMINDER = ('To see the schema already delivered in this assignment, call '
+                   'catalog_lookup with kind="schema" and the tool name as query.')
 LAB_LEVEL_TOOLS = frozenset({"study_list", "study_attention", "study_create"})
 
 
@@ -182,6 +184,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     dispatch = RLock()
     revoked = Event()
     provenance: list[str] = []
+    delivered: set[str] = set()
     active = False
     acted = False
 
@@ -215,6 +218,10 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
                                details={**request.binding, **details})
         return REGISTRY.refuse(name, session, args if isinstance(args, dict) else {}, finding)
 
+    def full_schema(name):
+        delivered.add(name)
+        return deepcopy(offered[name])
+
     def scope(name, args, run):
         """Serialize calls and refuse re-entry, including through the registry itself."""
         nonlocal active
@@ -228,7 +235,10 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             try:
                 result = invoke(name, args, run)
                 if result.failure == "invalid_params" and name in offered:
-                    result.tool_schema = deepcopy(offered[name])
+                    if name in delivered:
+                        result.error.hint = f"{result.error.hint}\n{SCHEMA_REMINDER}".lstrip()
+                    else:
+                        result.tool_schema = full_schema(name)
                 if result.provenance_id:
                     provenance.append(result.provenance_id)
                 return result
@@ -262,7 +272,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             if target not in offered:
                 return refuse(name, args, f"{target} is unavailable for this assignment.")
             return Observation(ok=True, record=False, summary=target,
-                               tool_schema=deepcopy(offered[target]))
+                               tool_schema=full_schema(target))
         if request.role == "operator" and name in OPERATOR_STAGE_FIELDS:
             lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME)
             try:

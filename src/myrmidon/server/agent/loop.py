@@ -145,13 +145,12 @@ def stubbed(messages: list[dict], briefs: dict[int, tuple[int, str]], call: int
     return out, n
 
 
-def _unique_schemas(history: list[dict], sent: list[dict], tools: list[dict]) -> list[dict]:
-    """Send each definition once, preferring the catalogue, then the latest result.
+def _unique_schemas(history: list[dict], sent: list[dict]) -> list[dict]:
+    """Keep the latest copy when the role explicitly requests a schema again.
 
     Remove redundant successful lookup pairs, but retain failed calls and their
     diagnostics. Work on the outgoing messages only, leaving the transcript intact.
     """
-    catalogue = {t["function"]["name"]: t["function"] for t in tools}
     seen = set()
     omit = set()
     for i in reversed(range(len(history))):
@@ -176,7 +175,7 @@ def _unique_schemas(history: list[dict], sent: list[dict], tools: list[dict]) ->
             name = schema["name"]
             if name in seen and result.get("ok") and call["function"]["name"] == "catalog_lookup":
                 omit.add(j)
-            elif (name in seen or catalogue.get(name) == schema) and sent[j]["content"] == content:
+            elif name in seen and sent[j]["content"] == content:
                 del data["tool_schema"]
                 if not data:
                     del result["data"]
@@ -846,7 +845,7 @@ class AgentLoop:
                            settings={**self.sampling, **forced})
             sent, n_stubbed = stubbed(messages, self._briefs, self._replies + 1)
             if self._channel:
-                sent = _unique_schemas(messages, sent, tools)
+                sent = _unique_schemas(messages, sent)
             if n_stubbed:
                 request["stubbed"] = n_stubbed
             # an image a message refers to is read from the study by the model's adapter

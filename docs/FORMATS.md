@@ -455,6 +455,11 @@ The optional `assignment_tool.refusal` object records the error's `code`, `messa
 path is available, `argument_names` lists the supplied top-level keys. A call
 rejected before the ledger has no provenance ID.
 
+For each offered tool, the first invalid call or explicit schema lookup in an
+assignment returns the full `tool_schema`. Later invalid calls keep their own
+diagnostics and a reminder in `error.hint`. Each explicit
+`catalog_lookup(kind="schema", query="<tool name>")` returns the schema again.
+
 For Pi, `role_assignment` and `role_result` also carry a `runner` object with
 `name`, exact `version` and named `endpoint`. The assignment ID in
 `result.transcript_ref` selects its records here. Each Pi `relay_reservation`
