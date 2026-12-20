@@ -31,6 +31,13 @@ from myrmidon.tools.profiles import (
 PERSON_ACTIONS = frozenset({"approve", "mandate_approve", "allowance", "allowance_approve",
                             "answer", "inbox_answer"})
 PERSON_ONLY = "Only the researcher can perform this action."
+LAB_LEVEL_TOOLS = frozenset({"study_list", "study_attention", "study_create"})
+
+
+def _unconditional_refusals(request: RoleRequest) -> frozenset[str]:
+    """Tools unavailable regardless of the arguments supplied for this assignment."""
+    refused = LAB_LEVEL_TOOLS | PERSON_ACTIONS
+    return refused if request.watch_event else refused | {"job_cancel"}
 
 
 class _SchemaLookup(BaseModel, extra="forbid"):
@@ -167,7 +174,9 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
         owner = workflow(pinned[1].design.kind) if pinned else None
         names = shown(LEAD_PHASE + request.phase, owner)
         tools = [s for s in tools if s["function"]["name"] in names]
-    offered = {s["function"]["name"]: s["function"] for s in tools}
+    refused = _unconditional_refusals(request)
+    offered = {s["function"]["name"]: s["function"] for s in tools
+               if s["function"]["name"] not in refused}
 
     dispatch = RLock()
     revoked = Event()
@@ -220,16 +229,14 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             return refuse(name, args, f"{name} is unavailable for this assignment.")
         if not isinstance(args, dict):
             return refuse(name, {}, "Tool arguments must be an object.")
-        if (name in {"study_list", "study_attention", "study_create"}
-                or name in {"study_open", "study_status"} and args.get("path")):
+        if name in {"study_open", "study_status"} and args.get("path"):
             return refuse(name, args, "Read the assigned study with an empty path.")
         if (args.get("by", "model") != "model" or args.get("said")
                 or args.keys() & {"actor", "author", "person", "role"}):
             return refuse(name, args, "Record only your own choices as the model.")
         if _outside_study(ws, lenient(REGISTRY.params_model(name), args)):
             return refuse(name, args, "Name only files of the assigned study.")
-        if (name == "job_cancel" and not watch
-                or watch and args.get("job_id", watch[0]) != watch[0]):
+        if watch and args.get("job_id", watch[0]) != watch[0]:
             return refuse(name, args, "Use only the job assigned for this watch.")
         if name == "catalog_lookup" and args.get("kind") == "schema":
             try:

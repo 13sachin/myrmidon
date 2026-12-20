@@ -6,6 +6,7 @@ import re
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 
 import pytest
 from tests.conftest import sign
@@ -18,6 +19,22 @@ from myrmidon.server.agent.loop import AgentLoop, NativeRunner, StopReason
 from myrmidon.server.agent.workflow import WorkflowRunner
 
 recorded_study = recorded.study
+
+
+@pytest.mark.parametrize("role,phase,round_", [
+    pytest.param(row["role"], row["phase"], row["round"],
+                 id=f'{row["role"]}-{row["phase"]}-{row["round"]}')
+    for row in json.loads(recorded.GOLDEN.read_text())["assignments"]
+])
+def test_assignment_catalogue_omits_unconditionally_refused_tools(ws_ctx, role, phase, round_):
+    from myrmidon.orchestration.conductor import assignment
+    from myrmidon.server.tool_session import _unconditional_refusals, tool_session
+
+    work = assignment(ws_ctx, role, phase, "", "", round=round_,
+                      study_tokens=1000, session_tokens=500, model_calls=3)
+    with tool_session(ws_ctx, work, Event()) as request:
+        names = {s["function"]["name"] for s in request.tools}
+        assert not names & _unconditional_refusals(work)
 
 
 def _measure_catalogue(ctx, request, cancel, tmp_path):

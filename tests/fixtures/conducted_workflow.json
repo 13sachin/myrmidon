@@ -31,10 +31,7 @@
         "stage_inspect",
         "stage_prepare",
         "structure_select",
-        "study_attention",
-        "study_create",
         "study_ledger",
-        "study_list",
         "study_open",
         "study_status",
         "system_build"
@@ -112,10 +109,7 @@
         "stage_inspect",
         "stage_prepare",
         "structure_select",
-        "study_attention",
-        "study_create",
         "study_ledger",
-        "study_list",
         "study_open",
         "study_status",
         "system_build"
@@ -146,10 +140,7 @@
         "stage_inspect",
         "stage_prepare",
         "structure_select",
-        "study_attention",
-        "study_create",
         "study_ledger",
-        "study_list",
         "study_open",
         "study_status",
         "system_build"
@@ -220,9 +211,7 @@
         "skill_lookup",
         "snapshot_select",
         "stage_inspect",
-        "study_attention",
         "study_ledger",
-        "study_list",
         "study_open",
         "study_report",
         "study_status"
@@ -249,9 +238,7 @@
         "skill_lookup",
         "snapshot_select",
         "stage_inspect",
-        "study_attention",
         "study_ledger",
-        "study_list",
         "study_open",
         "study_report",
         "study_status"

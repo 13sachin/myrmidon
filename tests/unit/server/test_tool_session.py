@@ -105,6 +105,7 @@ def test_watch_job_is_fixed_before_the_runner_receives_it(ws_ctx, name):
     watch = {"event_id": "wake", "job_id": "assigned"}
     work = replace(task(ws_ctx, "lead", watch_event=watch), phase="running")
     with tool_session(ws_ctx, work, Event()) as request:
+        assert name in {s["function"]["name"] for s in request.tools}
         request.watch_event["job_id"] = "other"
         obs = request.channel.call(name, {"job_id": "other"})
         assert obs.error.code == "ASSIGNMENT_SCOPE"
@@ -192,6 +193,7 @@ def test_seals_still_cover_a_local_alias(ws_ctx, sibling):
 def test_no_job_can_be_cancelled_without_a_watch(ws_ctx):
     work = replace(task(ws_ctx, "lead"), phase="running")
     with tool_session(ws_ctx, work, Event()) as request:
+        assert "job_cancel" not in {s["function"]["name"] for s in request.tools}
         obs = request.channel.call("job_cancel", {"job_id": "unassigned"})
         assert obs.error.code == "ASSIGNMENT_SCOPE"
 
