@@ -9,7 +9,8 @@ import {fileURLToPath} from "node:url";
 // RPC splits only at LF. Unicode line separators can occur inside JSON strings.
 async function* records(input) {
     let tail = "";
-    for await (const chunk of input.setEncoding("utf8")) {
+    input.setEncoding("utf8");
+    for await (const chunk of input.iterator({destroyOnReturn: false})) {
         const lines = (tail + chunk).split("\n");
         tail = lines.pop();
         yield* lines;
@@ -174,6 +175,7 @@ async function run() {
             break;
         }
     }
+    pi.stdout.resume();
     pi.stdin.end();
     const [code] = await exited;
     if (code === 0 && result) return result;

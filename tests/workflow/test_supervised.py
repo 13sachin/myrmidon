@@ -44,7 +44,8 @@ def model():
             if callable(message):
                 message(self.connection)
                 return
-            reason = "tool_calls" if "tool_calls" in message else "stop"
+            default = "tool_calls" if "tool_calls" in message else "stop"
+            reason = message.pop("finish_reason", default)
             result = {"choices": [{"message": {"role": "assistant", **message},
                                    "finish_reason": reason}],
                       "usage": {"prompt_tokens": 100, "completion_tokens": 50,
@@ -139,6 +140,18 @@ def test_stop_reaps_a_hung_conversation(ws_ctx, model):
             os.kill(pid, 0)
 
 
+def _recorded_replies(files, replies):
+    expected = json.loads(recorded.GOLDEN.read_text())
+    groups = recorded.script(files)
+    for calls, answer in groups:
+        for index, (name, args) in enumerate(calls):
+            replies.append({"tool_calls": [{"id": str(index), "type": "function",
+                                            "function": {"name": name,
+                                                         "arguments": json.dumps(args)}}]})
+        replies.append({"content": answer})
+    return expected, groups
+
+
 def test_supervised_runner_matches_recorded_study(study, model, monkeypatch):
     ctx, files, submissions = study
     root = ctx.workspace.root
@@ -149,14 +162,7 @@ def test_supervised_runner_matches_recorded_study(study, model, monkeypatch):
         return CONNECT(sock, target)
 
     monkeypatch.setattr(socket.socket, "connect", local)
-    expected = json.loads(recorded.GOLDEN.read_text())
-    groups = recorded.script(files)
-    for calls, answer in groups:
-        for index, (name, args) in enumerate(calls):
-            replies.append({"tool_calls": [{"id": str(index), "type": "function",
-                                            "function": {"name": name,
-                                                         "arguments": json.dumps(args)}}]})
-        replies.append({"content": answer})
+    expected, groups = _recorded_replies(files, replies)
 
     def invoke(checkpoint, count, resume=True):
         fresh = replace(ctx, workspace=Workspace.open(root), backend=SimulatedBackend(),
@@ -553,3 +559,137 @@ def test_pi_changes_only_the_model_and_holds_the_full_window(ws_ctx, model, monk
     first, second = requests
     assert (first["model"], first["max_tokens"]) == ("first", 1024)
     assert second == {**first, "model": "second"}
+
+
+@requires_pi
+@pytest.mark.parametrize("turns,ending,outcome,reason", [
+    (2, "stop", "completed", ""), (1, "stop", "limit", "model_calls"),
+    (2, "length", "failed", "pi_rpc")])
+def test_pi_rpc_tool_and_terminal_outcomes(ws_ctx, model, monkeypatch, turns, ending,
+                                          outcome, reason):
+    from myrmidon.server.clients.pi.runner import Pi
+    from myrmidon.server.endpoints import Endpoint
+
+    (host, port), requests, replies, _ = model
+    endpoint = Endpoint(name="local", api_base=f"http://{host}:{port}", key_env="LOCAL_MODEL",
+                        context_window=32768, max_output_tokens=1024)
+    monkeypatch.setenv("LOCAL_MODEL", "provider-marker")
+    external = Pi(ws_ctx.config.session.pi_series).runner(endpoint)
+    replies.extend([{"tool_calls": [{"id": "lookup", "type": "function", "function": {
+        "name": "skill_lookup", "arguments": json.dumps({"skill": "classical-md"})}}]},
+        {"content": "Answer", "finish_reason": ending}])
+    journal = Journal(ws_ctx.workspace.state_dir / "transcripts/lead.jsonl")
+    task = assignment(ws_ctx, "lead", "setup", "Instructions", "Task", session_tokens=100000,
+                      study_tokens=100000, model_calls=turns)
+    result = Conductor(ws_ctx, journal=journal, bind=lambda r: (external, r))._assign(task)
+    assert (result.outcome, result.reason, result.calls) == (outcome, reason, turns)
+    assert len(requests) == turns and not task.runtime_dir.exists()
+    assert result.final_text == ("Answer" if outcome == "completed" else None)
+    if turns == 2:
+        assert json.loads(requests[1]["messages"][-1]["content"])["ok"]
+
+
+@requires_pi
+def test_pi_workflow_matches_recorded_study(study, model, monkeypatch, tmp_path):
+    """Use the public command, a fresh RPC process per role and only a local provider."""
+    from typer.testing import CliRunner
+
+    from myrmidon.cli import app
+    from myrmidon.server.clients.pi.runner import Pi
+
+    ctx, files, submissions = study
+    root = ctx.workspace.root
+    address, requests, replies, _ = model
+    version = Pi(ctx.config.session.pi_series).version
+
+    def local(sock, target):
+        assert target == address
+        return CONNECT(sock, target)
+
+    monkeypatch.setattr(socket.socket, "connect", local)
+    monkeypatch.setattr("myrmidon.server.mcp_server.build_context",
+                        lambda config=None: replace(ctx, workspace=None, backend=SimulatedBackend(),
+                                                    person=None))
+    monkeypatch.setenv("MYRMIDON_CONFIG", str(tmp_path / "config.toml"))
+    endpoints = tmp_path / "endpoints.toml"
+    endpoints.write_text(f'[endpoints.local]\napi_base = "http://{address[0]}:{address[1]}"\n'
+                         'key_env = "LOCAL_MODEL"\ncontext_window = 131072\n'
+                         'max_output_tokens = 4096\n')
+    monkeypatch.setenv("MYRMIDON_ENDPOINTS", str(endpoints))
+    monkeypatch.delenv("LOCAL_MODEL", raising=False)
+    monkeypatch.setattr("myrmidon.server.endpoints.load_secrets",
+                        lambda: {"LOCAL_MODEL": "provider-marker"})
+    expected, groups = _recorded_replies(files, replies)
+
+    journal = Journal(ctx.workspace.state_dir / "transcripts/lead.jsonl")
+
+    def invoke(phase, count):
+        args = ["workflow", recorded.QUESTION, "--runner", "pi", "--study", str(root),
+                "--mock", "--endpoint", "local", "--model", "lead", "--critic-model", "critic"]
+        if phase != "stop":
+            args.append("--resume")
+        out = CliRunner().invoke(app, args)
+        assert out.exit_code == expected[phase]["exit_code"], (out.exception, out.output)
+        command = recorded.command_result(out, root)
+        if phase in ("completed", "replayed"):
+            assert recorded.completion(command) == expected[phase]
+        else:
+            target = expected[phase]["result"]
+            for key in ("status", "awaits_approval", "guided", "report_status", "blocker",
+                        "live_job_ids", "execution_digest", "verdicts", "stages_completed"):
+                assert command["result"][key] == target[key], key
+            for role, usage in target["roles"].items():
+                row = command["result"]["roles"][role]
+                assert row == {**usage, "endpoint": "local",
+                               "model": "critic" if role == "critic" else "lead"}
+        events = journal.events()
+        results = [e for e in events if e["kind"] == "role_result"]
+        assert len(results) == count
+        assert recorded.ledger(Workspace.open(root)) == expected[
+            "ledger_at_stop" if count == 4 else "ledger"]
+        assert "LOCAL_MODEL" not in os.environ
+        return events
+
+    invoke("stop", 4)
+    invoke("blocked", 4)
+    assert not submissions and not recorded.mandate.approvals(Workspace.open(root))
+    sign(replace(ctx, workspace=Workspace.open(root)))
+    invoke("completed", 6)
+    events = invoke("replayed", 6)
+    assert len(submissions) == 2 and not replies
+    assert recorded.SECRET not in json.dumps(requests) + journal.path.read_text()
+    assert "provider-marker" not in journal.path.read_text()
+    cursor = 0
+    results = [e for e in events if e["kind"] == "role_result"]
+    for row, event, (calls, _) in zip(expected["assignments"], results, groups, strict=True):
+        assert event["runner"] == {"name": "pi", "version": version, "endpoint": "local"}
+        result = event["result"]
+        assert result["transcript_ref"] == event["assignment_id"]
+        assert all(result["binding"][k] == row[k] for k in ("role", "phase", "round"))
+        assert (result["outcome"], result["final_text"]) == (row["outcome"], row["final_text"])
+        trace = [e for e in events if e.get("assignment_id") == event["assignment_id"]]
+        holds = [e for e in trace if e["kind"] == "relay_reservation"]
+        charges = [e for e in trace if e["kind"] == "relay_settlement"]
+        assert len(holds) == len(charges) == len(calls) + 1 == result["usage"]["model_calls"]
+        assert all(charge["measured"] for charge in charges)
+        dispatched = [e for e in trace if e["kind"] == "assignment_tool"]
+        assert [(e["name"], e["ok"]) for e in dispatched] == [
+            (name, name not in recorded.DENIED) for name, _ in calls if name in row["tools"]]
+        assert result["usage"]["prompt_tokens"] == len(charges) * 100
+        assert result["usage"]["completion_tokens"] == len(charges) * 50
+        assert result["usage"]["cached_tokens"] == len(charges) * 40
+        system, user = requests[cursor]["messages"]
+        assert recorded.opening_digest(system["content"], user["content"][0]["text"],
+                                       root) == row["opening_sha256"]
+        assert [hashlib.sha256(base64.b64decode(p["image_url"]["url"].split(",")[1]))
+                .hexdigest() for p in user["content"][1:]] == row["attachments"]
+        for i, hold in enumerate(holds):
+            call = requests[cursor]
+            cursor += 1
+            assert call["model"] == row["role"] and call["max_tokens"] == 4096
+            assert [t["function"]["name"] for t in call["tools"]] == row[
+                "tools" if i else "first_tools"]
+            for field in ("tools", "messages"):
+                assert hold[field + "_sha256"] == hashlib.sha256(
+                    json.dumps(call[field]).encode()).hexdigest()
+    assert cursor == len(requests)

@@ -223,6 +223,70 @@ depends on its active context budget, which the plugin cannot currently supply t
 server. Configure a measured limit with `serve --delivery-limit N --delivery-unit characters`
 when available; no context-dependent limit is guessed automatically.
 
+### Conduct a workflow with Pi
+
+`workflow` defaults to `--runner native`. For `--runner pi`, install the Pi 1.4
+npm CLI and Node on Linux with Landlock and seccomp. Put `pi` on PATH or set
+`MYRMIDON_PI_BIN` to its executable. In a source checkout with the development
+dependencies installed, run `python scripts/check_client.py pi` to check this
+installation against a local scripted endpoint. A skipped probe supplies no
+evidence. The check reports the highest verified level and its observations.
+
+Set the pin and budgets in the project's `.myrmidon.toml` or machine config.
+The pin is major.minor. Only the qualified 1.4 series is accepted. Keep the
+same series throughout a comparison.
+
+```toml
+[session]
+pi_series = "1.4"
+max_tokens = 20000000
+max_episode_tokens = 400000
+max_episode_billed = 1500000
+max_uncached_tokens = 4000000
+```
+
+For example, configure a Chat Completions route in `endpoints.toml` beside
+the machine config. Substitute your server URL and the bounds it enforces.
+Keep the key in Myrmidon's secrets store under the name in `key_env`.
+The relay resolves it without requiring a shell export.
+
+```toml
+[endpoints.research]
+api_base = "https://models.example.org/v1"
+key_env = "RESEARCH_API_KEY"
+context_window = 131072
+max_output_tokens = 4096
+```
+
+Use a route that enforces the input window, honors `max_tokens` and returns
+usage. The relay reserves the entire window plus the output cap before each
+call and retains the reservation if usage is uncertain. Here the first call
+needs room for 135,168 tokens. The study ceiling covers every role and resume.
+The following command uses a server offering `study-model`.
+
+```bash
+myrmidon workflow "Prepare and review the study" --runner pi --endpoint research --model study-model --max-turns 40
+```
+
+Each assignment starts a fresh offline RPC process. Only the scoped MCP tools
+and the metered route are available. Pi's own tools, project context, user
+plugins, automatic retries and compaction are disabled. The normal workflow
+catalogue can include the typed `script_run` tool. A restricted benchmark
+must exclude it. This check qualifies conducted use only.
+
+The command prints one JSON object with the workspace, verdicts, role usage
+and any blocker. An unsigned proposal stops with `needs_researcher`,
+`awaits_approval: true` and exit 4. Review and approve it separately. Resume
+with the printed workspace in place of `STUDY`.
+
+```bash
+myrmidon workflow --resume --study STUDY --runner pi --endpoint research --model study-model --max-turns 40
+```
+
+Completion exits 0. The assignment ID in the study's
+`.myrmidon/transcripts/lead.jsonl` links the exact Pi version to the
+[workflow journal](FORMATS.md#workflow-journal), tool outcomes and charges.
+
 ### Subscription clients
 
 Install the CLI you want on your PATH. On an unconfigured machine, run

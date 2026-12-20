@@ -363,3 +363,22 @@ def test_final_turn_critic_exit(monkeypatch, tmp_path):
         "--study", str(ws.root), "--checkpoint", "post_analysis", "--max-turns", "1"],
         FakeMessage(content=APPROVES), command=("critic",))
     assert out.exit_code == 0, out.output
+
+
+def test_workflow_selects_only_qualified_runners(monkeypatch, tmp_path):
+    import json
+
+    from tests.unit.server.agent.test_loop import FakeMessage
+
+    out = _scripted_run(monkeypatch, tmp_path, ["--runner", "native", "--endpoint", "none"],
+                        FakeMessage(content="Stopped."), command=("workflow", "A question"))
+    assert json.loads(out.output)["roles"]["lead"]["model"] == "fake"
+    other = CliRunner().invoke(app, ["workflow", "A question", "--runner", "cursor"])
+    assert other.exit_code == 2
+
+
+def test_pi_interactive_launch_keeps_model_session_and_prompt():
+    from myrmidon.server.launch import launch_argv
+
+    assert launch_argv("pi", client="pi", model="chosen", resume="saved", prompt="Hello") == [
+        "pi", "--model", "chosen", "--session", "saved", "Hello"]

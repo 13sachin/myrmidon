@@ -5,6 +5,7 @@ and the model endpoints."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import typer
 
@@ -232,6 +233,37 @@ def _workflow_usage(directory, runner, result):
     return roles
 
 
+def _supervised_summary(workflow, result):
+    """Read reconciled charges once, including interrupted and unmeasured calls."""
+    from myrmidon.orchestration.roles import RoleResult
+
+    roles = {}
+    counts = ("prompt_tokens", "completion_tokens", "new_tokens", "cached_tokens")
+    for name in ("lead", "critic", "operator"):
+        route = getattr(workflow, name)
+        roles[name] = dict(model=route.model, endpoint=route.endpoint, episodes=0, calls=0,
+                           **dict.fromkeys(counts, 0))
+    lead = []
+    failed = False
+    events = workflow.journal.events()[result.lead_events_before:]
+    assigned = {e["assignment_id"] for e in events if e["kind"] == "role_assignment"}
+    for event in events:
+        if event["kind"] != "role_result" or event["assignment_id"] not in assigned:
+            continue
+        reply = RoleResult(**event["result"])
+        row = roles[event["role"]]
+        row["calls"] += reply.calls
+        row["episodes"] += 1
+        usage = {key: reply.usage.get(key, 0) for key in counts}
+        for key in counts:
+            row[key] += usage[key]
+        failed |= reply.outcome == "failed"
+        if event["role"] == "lead":
+            lead.append(dict(episode_id=reply.transcript_ref, stop_reason=reply.stop,
+                             model_retries=0, **usage))
+    return roles, lead, failed
+
+
 def _workflow_counts(ws):
     from myrmidon.core.mandate import read_mandate
     from myrmidon.execution.jobs import existing_jobstore
@@ -254,6 +286,8 @@ def _workflow_counts(ws):
 def agent_workflow(
     question: str = typer.Argument("", help="the study's question; with --spec, its aim; "
                                    "a study is made when none is open"),
+    runner: Literal["native", "pi"] = typer.Option(
+        "native", "--runner", help="Run each role natively or in a confined Pi RPC session."),
     spec: str = typer.Option("", "--spec", help="a study spec (spec.yaml): build the study "
                              "it states in the lead's place, review it, and stop for the "
                              "approval; a study is made when none is open"),
@@ -297,7 +331,7 @@ def agent_workflow(
     from myrmidon.errors import MyrmidonError
     from myrmidon.server.agent.loop import StopReason
     from myrmidon.server.agent.session import run_transcripts
-    from myrmidon.server.agent.workflow import WorkflowRunner
+    from myrmidon.server.agent.workflow import PiWorkflow, WorkflowRunner
 
     if not (question or spec or resume):
         typer.echo("error: give the study's question, or its spec (--spec)")
@@ -322,17 +356,27 @@ def agent_workflow(
 
             question = read_spec(Path(spec)).aim
         directory = run_transcripts(ctx)
-        runner = WorkflowRunner(
+        factory = PiWorkflow if runner == "pi" else WorkflowRunner
+        workflow = factory(
             model, ctx, transcript_dir=directory, max_turns=max_turns, endpoint=chosen,
             critic_model=critic_model, operator_model=operator_model,
             critic_endpoint=agent_endpoint(critic_endpoint) if critic_endpoint else None,
             operator_endpoint=agent_endpoint(operator_endpoint) if operator_endpoint else None,
             spec=Path(spec) if spec and not resume else None)
-        result = runner.run(question, resume=resume, reply=reply)
+        result = workflow.run(question, resume=resume, reply=reply)
     except MyrmidonError as exc:
         typer.echo(f"error: {exc}")
         raise typer.Exit(2) from None
-    sessions = [*result.lead_episodes, *result.critic_verdicts, *result.operator_episodes]
+    if runner == "pi":
+        roles, lead, failed = _supervised_summary(workflow, result)
+    else:
+        roles = _workflow_usage(directory, workflow, result)
+        sessions = [*result.lead_episodes, *result.critic_verdicts, *result.operator_episodes]
+        failed = any(s.stop_reason == StopReason.MODEL_ERROR for s in sessions)
+        lead = [e.model_dump(mode="json", include={
+            "episode_id", "stop_reason", "prompt_tokens", "completion_tokens", "new_tokens",
+            "cached_tokens", "error", "error_status", "error_body", "model_retries"},
+            exclude_none=True) for e in result.lead_episodes]
     typer.echo(json.dumps({
         "status": result.status, "awaits_approval": result.awaits_approval,
         "guided": result.guided, "report_status": result.report_status,
@@ -340,11 +384,7 @@ def agent_workflow(
             "checkpoint", "decision", "issues", "digest", "visual_inspection", "unread",
             "superseded", "prompt_tokens", "completion_tokens", "error"}, exclude_none=True)
             for v in result.critic_verdicts],
-        "lead_episodes": [e.model_dump(mode="json", include={
-            "episode_id", "stop_reason", "prompt_tokens", "completion_tokens", "new_tokens",
-            "cached_tokens",
-            "error", "error_status", "error_body", "model_retries"}, exclude_none=True)
-            for e in result.lead_episodes],
+        "lead_episodes": lead,
         "workspace": result.workspace, "blocker": result.blocker,
         "live_job_ids": result.live_job_ids,
         "execution_digest": result.execution_digest,
@@ -352,9 +392,8 @@ def agent_workflow(
             "reason": "the workflow stopped before it read the review the reply answers "
                       "(blocker); give the reply again once that review stops the study"})}}
            if reply else {}),
-        "roles": _workflow_usage(directory, runner, result), **_workflow_counts(ctx.workspace)}))
-    raise typer.Exit(3 if any(s.stop_reason == StopReason.MODEL_ERROR for s in sessions)
-                     else WORKFLOW_EXIT_CODES[result.status])
+        "roles": roles, **_workflow_counts(ctx.workspace)}))
+    raise typer.Exit(3 if failed else WORKFLOW_EXIT_CODES[result.status])
 
 
 def _workflow_context(question: str, spec: str, study: str, config: str, mock: bool):
