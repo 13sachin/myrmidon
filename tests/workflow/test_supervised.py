@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import socket
 import time
 from dataclasses import replace
@@ -457,3 +458,98 @@ def test_supervisor_cleanup_during_inference(ws_ctx, model, monkeypatch, tmp_pat
             os.kill(pid, 0)
     result = read_role_results(ws_ctx.workspace)[0]
     assert (result.outcome, result.calls, result.tokens) == ("failed", 1, 150)
+
+
+PI = os.environ.get("MYRMIDON_PI_BIN") or shutil.which("pi")
+requires_pi = pytest.mark.skipif(not PI or not Path(PI).is_file(),
+                                 reason="Pi RPC requires pi on PATH or MYRMIDON_PI_BIN")
+
+
+@requires_pi
+@pytest.mark.parametrize("series,window,output", [
+    ("9.9", 16000, 256), ("1.4", None, 256), ("1.4", 16000, None)])
+def test_pi_rejects_an_unqualified_route_before_inference(
+        ws_ctx, model, series, window, output, monkeypatch):
+    from myrmidon.errors import ConfigError
+    from myrmidon.server.agent.workflow import PiWorkflow
+    from myrmidon.server.endpoints import Endpoint
+
+    endpoint = Endpoint(name="local", api_base="http://127.0.0.1", key_env="LOCAL_MODEL",
+                        context_window=window, max_output_tokens=output)
+    monkeypatch.setattr("myrmidon.server.endpoints.get_endpoint", lambda name: endpoint)
+    monkeypatch.setenv("LOCAL_MODEL", "provider-marker")
+    ws_ctx.config.session.pi_series = series
+    with pytest.raises(ConfigError):
+        PiWorkflow("lead", ws_ctx, transcript_dir=ws_ctx.workspace.state_dir,
+                   endpoint="local")
+    assert not model[1]
+
+
+@requires_pi
+def test_pi_cannot_use_builtin_tools_or_bypass_the_assignment(ws_ctx, model, monkeypatch, tmp_path):
+    from myrmidon.server.clients.pi.runner import Pi
+    from myrmidon.server.endpoints import Endpoint
+
+    marker = ws_ctx.workspace.root / "private"
+    marker.write_text(recorded.SECRET)
+    (host, port), requests, replies, _ = model
+    monkeypatch.setenv("LOCAL_MODEL", "provider-marker")
+    endpoint = Endpoint(name="local", api_base=f"http://{host}:{port}", key_env="LOCAL_MODEL",
+                        context_window=32768, max_output_tokens=1024)
+    external = Pi(ws_ctx.config.session.pi_series).runner(endpoint)
+    probe = PROGRAM.with_name("pi_access.mjs")
+    # Run the kernel checks in the RPC process itself, with its normal grants.
+    cli = external.argv[3]
+    wrapper = tmp_path / probe.name
+    shutil.copyfile(probe, wrapper)
+    inputs = tmp_path / "probe.json"
+    inputs.write_text(json.dumps([cli, str(marker), port]))
+    external.runtime += (wrapper, inputs)
+    external.argv[3] = str(wrapper)
+    for name, args in [("read", {"path": str(marker)}),
+                       ("bash", {"command": f"cat {marker}; echo test >/dev/tcp/{host}/{port}"})]:
+        replies.append({"tool_calls": [{"id": name, "type": "function",
+                                        "function": {"name": name,
+                                                     "arguments": json.dumps(args)}}]})
+    journal = Journal(ws_ctx.workspace.state_dir / "transcripts/lead.jsonl")
+    task = assignment(ws_ctx, "lead", "setup", "Instructions", "Task", session_tokens=100000,
+                      study_tokens=100000, model_calls=3)
+    result = Conductor(ws_ctx, journal=journal, bind=lambda r: (external, r))._assign(task)
+    assert (result.outcome, result.reason, result.calls) == ("completed", "", 3)
+    assert marker.read_text() == recorded.SECRET and recorded.SECRET not in json.dumps(requests)
+    attempted = [m for m in requests[-1]["messages"] if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in attempted] == ["read", "bash"]
+    assert all("not found" in m["content"] for m in attempted)
+
+
+@requires_pi
+def test_pi_changes_only_the_model_and_holds_the_full_window(ws_ctx, model, monkeypatch):
+    from myrmidon.orchestration.conductor import workflow_system_prompt
+    from myrmidon.orchestration.roles import Attachment
+    from myrmidon.server.agent.workflow import PiWorkflow
+    from myrmidon.server.endpoints import Endpoint
+
+    (host, port), requests, _, _ = model
+    endpoint = Endpoint(name="local", api_base=f"http://{host}:{port}", key_env="LOCAL_MODEL",
+                        context_window=32768, max_output_tokens=1024)
+    monkeypatch.setattr("myrmidon.server.endpoints.get_endpoint", lambda name: endpoint)
+    monkeypatch.setenv("LOCAL_MODEL", "provider-marker")
+    directory = ws_ctx.workspace.state_dir / "transcripts"
+    image = base64.b64decode(recorded.PNG)
+    figure = Attachment("plot.png", hashlib.sha256(image).hexdigest(), "image/png", image)
+
+    def invoke(name, budget):
+        workflow = PiWorkflow(name, ws_ctx, transcript_dir=directory, endpoint="local")
+        work = assignment(ws_ctx, "critic", "post_analysis", workflow_system_prompt(),
+                          "Review this.\n", session_tokens=budget, study_tokens=100000,
+                          model_calls=1, attachments=(figure,))
+        return workflow._assign(work)
+
+    for name in ("first", "second"):
+        result = invoke(name, 33792)
+        assert (result.outcome, result.calls, result.tokens) == ("completed", 1, 150), result
+    limited = invoke("second", 33791)
+    assert (limited.outcome, limited.reason, limited.calls) == ("limit", "session_tokens", 0)
+    first, second = requests
+    assert (first["model"], first["max_tokens"]) == ("first", 1024)
+    assert second == {**first, "model": "second"}

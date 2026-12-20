@@ -128,3 +128,36 @@ class WorkflowRunner(Conductor):
         return [e["provenance_id"] for path in sorted(self.transcript_dir.glob("operator-*.jsonl"))
                 for e in Transcript(self.transcript_dir, episode_id=path.stem).events()
                 if e.get("provenance_id")]
+
+
+class PiWorkflow(Conductor):
+    """Run each role in a new Pi process. Only the study journal survives."""
+
+    def __init__(self, model: str, ctx: ToolContext, *, transcript_dir: Path,
+                 max_turns: int = 40, endpoint=None, critic_model=None, critic_endpoint=None,
+                 operator_model=None, operator_endpoint=None, spec: Path | None = None):
+        from myrmidon.errors import ConfigError
+        from myrmidon.server.clients.pi.runner import Pi
+        from myrmidon.server.endpoints import DIRECT_PROVIDER, get_endpoint
+
+        self.lead = RoleModel(model, endpoint)
+        self.critic = self.lead.override(critic_model, critic_endpoint)
+        self.operator = self.lead.override(operator_model, operator_endpoint)
+        self.pi = Pi(ctx.config.session.pi_series)
+        self.runners = {}
+        for role in (self.lead, self.critic, self.operator):
+            if not role.endpoint or role.endpoint == DIRECT_PROVIDER:
+                raise ConfigError("Pi requires a named --endpoint for every role.")
+            if role.endpoint not in self.runners:
+                self.runners[role.endpoint] = self.pi.runner(get_endpoint(role.endpoint))
+        super().__init__(ctx, journal=Transcript(transcript_dir, episode_id=LEAD_EPISODE),
+                         bind=self._bind, max_turns=max_turns, spec=spec,
+                         images=image_capable(self.critic.endpoint))
+
+    def _bind(self, request: RoleRequest):
+        from myrmidon.server.endpoints import served_model_id
+
+        route = getattr(self, request.role)
+        info = {"name": "pi", "version": self.pi.version, "endpoint": route.endpoint}
+        return self.runners[route.endpoint], replace(
+            request, model_route=served_model_id(route.model), runner_info=info)

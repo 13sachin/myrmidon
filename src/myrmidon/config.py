@@ -269,6 +269,8 @@ class SessionEnvelope(BaseModel):
     #: the model tokens (input and output together) a session may spend through the relay,
     #: the client's requests and its shell's alike; the person raises it, never the model
     max_tokens: int = Field(default=20_000_000, ge=1)
+    #: Qualified major.minor series for conducted Pi assignments.
+    pi_series: str = Field(default="1.4", pattern=r"^\d+\.\d+$")
     #: the model tokens one episode of a native workflow (a lead turn sequence, a review, a
     #: diagnosis) may take, each token counted once: of every call, what its prompt adds to
     #: the call before it, and its answer. What the calls are billed, each whole prompt

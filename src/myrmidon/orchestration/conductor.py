@@ -984,6 +984,7 @@ class Conductor:
         self.journal.emit(
             "role_assignment", **binding, transcript_ref=request.transcript_ref,
             model_route=request.model_route, limits=asdict(request.limits),
+            **({"runner": request.runner_info} if request.runner_info else {}),
             runtime_dir=str(request.runtime_dir),
             billed_tokens=request.billed_tokens, assigned_job=request.assigned_job,
             watch_event_id=request.watch_event["event_id"] if request.watch_event else None,
@@ -1019,7 +1020,8 @@ class Conductor:
         result = replace(result, binding=binding)
         ids = request.channel.provenance_ids if request.channel is not None else []
         self.journal.emit("role_result", assignment_id=request.assignment_id,
-                          role=request.role, result=asdict(result), provenance_ids=ids)
+                          role=request.role, result=asdict(result), provenance_ids=ids,
+                          **({"runner": request.runner_info} if request.runner_info else {}))
         return result
 
     def _job_stopped(self, request: RoleRequest, result: RoleResult) -> bool:
@@ -1128,7 +1130,8 @@ class Conductor:
                                  binding=binding)
         self.journal.emit("role_result", assignment_id=key, role=pending["role"],
                           result=asdict(interrupted), reserved_tokens=reserved, jobs=replaced,
-                          provenance_ids=[e.event_id for e in changes])
+                          provenance_ids=[e.event_id for e in changes],
+                          **({"runner": pending["runner"]} if "runner" in pending else {}))
 
     def _activity(self, events: list[dict]) -> list[dict]:
         ids = {ref for e in events if e["kind"] == "role_result" and e["role"] == "lead"

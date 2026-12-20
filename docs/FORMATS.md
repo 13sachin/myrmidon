@@ -448,6 +448,15 @@ allowance records keep their meanings. Older transcripts resume in place.
 | `role_result` | After reconciling usage and before changing phase | Matching `assignment_id`, role, provenance references and a `result` with outcome, reason, final text, usage, transcript reference and any error or wait details |
 | `approval_wait` | When a reviewed proposal still needs approval | Separate `review_digest` and `mandate_digest` |
 
+For Pi, `role_assignment` and `role_result` also carry a `runner` object with
+`name`, exact `version` and named `endpoint`. The assignment ID in
+`result.transcript_ref` selects its records here. Each Pi `relay_reservation`
+gives the call number, model, `messages_sha256` and `tools_sha256` over the
+JSON values sent by the relay. Each `assignment_tool` records the tool name,
+`ok`, provenance ID when present and `result_sha256` over the observation bytes
+before the line ending. The journal keeps the final answer and charges.
+The disposable Pi conversation is removed.
+
 A review digest identifies the evidence shown to the critic. Approval still comes
 from a person's record for the mandate. A completed role result alone establishes
 neither approval nor a successful booking. For both native and supervised roles,

@@ -80,6 +80,7 @@ class RoleRequest:
     journal: "Journal | None" = None
     study_ceiling: int | None = None
     continued: bool = False
+    runner_info: dict[str, str] | None = None
 
     @property
     def runtime_dir(self) -> Path:

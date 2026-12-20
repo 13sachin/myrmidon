@@ -213,9 +213,16 @@ class AssignmentMeter:
             raise ValueError
         if data.get("stream"):
             data["stream_options"] = {"include_usage": True}
-        return self.hold(self.input_bound(data), output)
+        trace = {}
+        if request.runner_info:
+            def digest(value):
+                return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
-    def hold(self, prompt: int, output: int) -> int | None:
+            trace = dict(model=data["model"], messages_sha256=digest(messages),
+                         tools_sha256=digest(data.get("tools", [])))
+        return self.hold(self.input_bound(data), output, trace=trace)
+
+    def hold(self, prompt: int, output: int, *, trace: dict | None = None) -> int | None:
         """Reserve the input bound and enforced output cap for one attempt."""
         request, limits = self.request, self.request.limits
         if type(prompt) is not int or prompt < 0 or type(output) is not int or output < 1:
@@ -249,7 +256,7 @@ class AssignmentMeter:
                 return None
             call = total["model_calls"]
             append("relay_reservation", assignment_id=request.assignment_id,
-                   call=call, usage=held)
+                   call=call, usage=held, **(trace or {}))
             self._pending[call] = held, previous
             self.usage.update(held)
             self.final_text = None
