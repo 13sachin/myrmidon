@@ -1051,3 +1051,232 @@ def test_atom_origin_gate_baseline(ws_ctx, origin_selections):
 ])
 def test_atom_origin(ws_ctx, origin_selections, check, options):
     check(ws_ctx, origin_selections, **options)
+
+
+def test_atom_origin_all_manifest_storage_bounds(ws_ctx):
+    """Count the map files and all their ledger and manifest references."""
+    import json
+
+    sizes = []
+    for scale in (1, 10):
+        if scale != 1:
+            _call(ws_ctx, "study_create", name="larger-system", description="Repeated solvent")
+        product, _, _ = _water_replay(ws_ctx, combined=True, ionize=True, scale=scale)
+        ws = ws_ctx.workspace
+        event = next(record for line in ws.ledger.path.read_text().splitlines()
+                     if (record := json.loads(line))["event_id"] == product.provenance_id)
+        refs = {ref["path"] for ref in event["outputs"] if ref["role"] == "atom_mapping"}
+        refs.update(row["mapping"] for row in event["layouts"] if row.get("mapping"))
+        assert refs
+
+        def without_maps(value, refs=refs):
+            if isinstance(value, dict):
+                return {k: without_maps(v, refs) for k, v in value.items()
+                        if k not in ("mapping", "mapping_sha256", "atom_mappings")}
+            if isinstance(value, list):
+                return [without_maps(row, refs) for row in value
+                        if not (isinstance(row, dict) and row.get("path") in refs)]
+            return value
+
+        def delta(record, *, indent=None):
+            return (len(json.dumps(record, indent=indent).encode())
+                    - len(json.dumps(without_maps(record), indent=indent).encode()))
+
+        manifests = [json.loads(path.read_text()) for path in ws.root.rglob("*.system.json")]
+        owners = [record for record in manifests
+                  if any(name in json.dumps(record) for name in refs)]
+        assert owners
+        sizes.append(sum((ws.root / name).stat().st_size for name in refs)
+                     + delta(event) + sum(delta(record, indent=1) for record in owners))
+    assert sizes[0] <= 16 * 1024, sizes
+    assert sizes[1] - sizes[0] <= 512, sizes
+
+
+def _check_complete_maps(ctx, operations):
+    """Count target rows from coordinates, independently of the map's own counts."""
+    import json
+    from collections import Counter
+    from types import SimpleNamespace
+
+    ws = ctx.workspace
+    events = [event for event in ws.ledger.events() if event.tool in operations and event.ok]
+    assert {event.tool for event in events} == set(operations)
+    for event in events:
+        product = SimpleNamespace(provenance_id=event.event_id)
+        outputs = {ref.path for ref in event.outputs if ref.role in {"structure", "geometry"}}
+        assert outputs
+        recorded = {ref.path for ref in event.outputs if ref.role == "atom_mapping"}
+        referenced = {row["mapping"] for row in event.layouts if row.get("mapping")}
+        assert recorded == referenced and recorded, event.tool
+        for name in recorded:
+            payload = json.loads(ws.resolve(name).read_text())
+            targets = [row["target"]["path"] for row in payload["targets"]]
+            assert targets and len(targets) == len(set(targets)) and set(targets) <= outputs
+        for output in outputs:
+            path = _mapping(ctx, product, output)
+            payload = json.loads(path.read_text())
+            target, = [row for row in payload["targets"] if row["target"]["path"] == output]
+            atoms = ws.resolve(output).read_text().splitlines()
+            if Path(output).suffix == ".pdb":
+                count = sum(row.startswith(("ATOM  ", "HETATM")) for row in atoms)
+            elif Path(output).suffix == ".gro":
+                count = int(atoms[1])
+                assert count == len(atoms[2:-1])
+            else:  # CPMD GEOMETRY has one coordinate row per atom.
+                count = len(atoms)
+            covered = Counter()
+            for block in target.get("ranges", []):
+                source_count = block.get("parent", payload)["source_atoms"]
+                for copy in range(block["count"]):
+                    for offset in block["offsets"]:
+                        ordinal = block["target_start"] + copy * block["target_stride"] + offset
+                        covered[ordinal] += 1
+                        if block["source_start"] is not None:
+                            source = block["source_start"] + copy * block["source_stride"] + offset
+                            assert 1 <= source <= source_count, (event.tool, output, source)
+            for ordinal, source in target.get("exceptions", []):
+                assert source is None or source > 0
+                covered[ordinal] += 1
+            covered.update(target.get("added", []))
+            assert count > 0 and covered == Counter(range(1, count + 1)), (
+                event.tool, output, count, sum(covered.values()),
+                sorted(set(range(1, count + 1)) - covered.keys())[:10])
+
+
+def test_atom_origin_complete_maps_and_gate_equivalence(ws_ctx, origin_selections):
+    from myrmidon.core import mandate as mandates
+    from myrmidon.execution.jobs import existing_jobstore, spent_under_mandates
+
+    ctx = ws_ctx
+    stub = ctx.process
+    for combined in (False, True):
+        test_atom_origin_assembly_translation(ctx, origin_selections, combined)
+        ctx.process = stub
+    _check_complete_maps(ctx, {"structure_select", "system_build", "complex_assemble"})
+
+    for combined in (False, True):
+        _call(ctx, "study_create", name=f"solvent-{combined}", description="Solvent replacement")
+        _water_replay(ctx, combined=combined, ionize=True)
+        operations = {"system_build"} if combined else {"gmx_solvate", "gmx_genion"}
+        _check_complete_maps(ctx, operations)
+    _call(ctx, "study_create", name="rebox", description="Replace solvent")
+    test_atom_origin_reboxing_identical_solvent(ctx)
+    _check_complete_maps(ctx, {"system_build"})
+    _call(ctx, "study_create", name="extraction", description="Extract collected frames")
+    _extraction_check(ctx, None, missing=False)
+    _check_complete_maps(ctx, {"gmx_solvate", "snapshot_select"})
+
+    def gate_outcome(with_maps):
+        _call(ctx, "study_create", name=f"gate-{with_maps}", description="Admission and spend")
+        ws = ctx.workspace
+        (ws.root / "deposit.pdb").write_bytes((ATOM_ORIGIN / "deposit.pdb").read_bytes())
+        selection = _call(ctx, "structure_select", structure="deposit.pdb", chains=["A"],
+                          keep=["A:HOH187"], mutations=["A:GLU35->GLH"],
+                          proton_on=["A:GLU35:OE2"], build_missing_atoms=False,
+                          protein_output="OE2.pdb")
+        built = _origin_build(ctx, selection, "OE2")
+        maps = {ws.root / row["mapping"] for event in ws.ledger.events()
+                for row in event.layouts if row.get("mapping")}
+        assert maps and all(path.is_file() for path in maps)
+        if not with_maps:
+            for path in maps:
+                path.unlink()
+        inputs = (ws.resolve(built.structure).read_bytes(), ws.resolve(built.topology).read_bytes())
+        _approve_origin_runs(ctx, [built])
+        _call(ctx, "stage_prepare", stage="md")
+        digest = mandates.read_mandate(ws).digest
+        ctx.person = None
+
+        def decision(result):
+            return (result.ok, result.error.code if result.error else None,
+                    sorted(f.id for f in result.findings))
+
+        prior = spent_under_mandates(ws, mandates.approved_digests(ws),
+                                     ctx.backend, ctx.config.compute)
+        previews = [decision(REGISTRY.call("stage_run", ctx, {
+            "stage": "md", "cores": 2, "walltime_min": minutes, "preview": True}))
+            for minutes in (1, 150001)]
+        refused = REGISTRY.call("stage_run", ctx, {
+            "stage": "md", "cores": 2, "walltime_min": 150001})
+        job, done = _run_stage(ctx, "md", cores=2, walltime_min=1)
+        assert done.ok, done.summary
+        record = existing_jobstore(ws).get(job.job_id)
+        spend = spent_under_mandates(ws, mandates.approved_digests(ws),
+                                     ctx.backend, ctx.config.compute)
+        assert mandates.read_mandate(ws).digest == digest
+        ctx.person = "researcher"
+        return (inputs, previews, decision(refused), job.core_h_estimate,
+                record.meta.get("core_h_billed"), prior, spend)
+
+    assert gate_outcome(True) == gate_outcome(False)
+
+
+class LegacyLedgerChanged(AssertionError):
+    """The legacy ledger's saved bytes differ after reopening."""
+
+
+@pytest.mark.xfail(strict=True, raises=LegacyLedgerChanged,
+                   reason="study_open appends an event to the legacy ledger")
+def test_atom_origin_disk_round_trips(ws_ctx, legacy_origin_records):
+    """Reopen each study in a new interpreter, with only its saved run reference."""
+    import json
+    import subprocess
+    import sys
+
+    def reopen(root, run):
+        result = subprocess.run([sys.executable, "-c", """
+import json
+import sys
+from pathlib import Path
+from tests.conftest import ENGINES, fixture_sets
+from tests.workflow.test_stages import _call, _origin, OXYGENS
+from myrmidon.config import MyrmidonConfig
+from myrmidon.core.tool import ToolContext
+from myrmidon.execution.simulated import SimulatedBackend
+from myrmidon.server.tool_session import register_tools
+
+root, run = sys.argv[1:]
+register_tools()
+ctx = ToolContext(config=MyrmidonConfig(studies_root=Path(root).parent),
+                  workspace=None, backend=SimulatedBackend(), engines=ENGINES,
+                  inputsets=fixture_sets())
+_call(ctx, "study_open", path=root)
+print(json.dumps(_origin(ctx, OXYGENS[0], run=run)))
+""", str(root), run], cwd=Path(__file__).resolve().parents[2],
+            capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    ctx = ws_ctx
+    root = ctx.workspace.root
+    ledger_path = ctx.workspace.ledger.path
+    _unknown(_origin(ctx, OXYGENS[0], run="md@ev-old-run"), "stage_run")
+    assert {path: path.read_bytes() for path in legacy_origin_records} == legacy_origin_records
+    ctx.workspace = None
+    _unknown(reopen(root, "md@ev-old-run"), "stage_run")
+    legacy_after = {path: path.read_bytes() for path in legacy_origin_records}
+
+    _call(ctx, "study_create", name="mapped-study", description="Deposited oxygen")
+    ws = ctx.workspace
+    (ws.root / "deposit.pdb").write_bytes((ATOM_ORIGIN / "deposit.pdb").read_bytes())
+    selected = _call(ctx, "structure_select", structure="deposit.pdb", chains=["A"],
+                     keep=["A:HOH187"], mutations=["A:GLU35->GLH"],
+                     proton_on=["A:GLU35:OE2"], build_missing_atoms=False)
+    built = _origin_build(ctx, selected, "OE2")
+    _approve_origin_runs(ctx, [built])
+    _, job, _ = _origin_run(ctx, built)
+    run = f"md@{job.provenance_id}"
+    answer = _origin(ctx, OXYGENS[0], run=run)
+    _exact(ctx, answer, _deposit_rows()[0][2], selected.provenance_id,
+           built.provenance_id, job.provenance_id)
+    root = ws.root
+    ctx.workspace = None
+    reopened = reopen(root, run)
+    assert reopened["status"] == "exact"
+    assert reopened["origins"] == answer["origins"]
+    for path in legacy_origin_records:
+        if path != ledger_path:
+            assert legacy_after[path] == legacy_origin_records[path]
+    if legacy_after[ledger_path] != legacy_origin_records[ledger_path]:
+        raise LegacyLedgerChanged(f"Legacy ledger: {len(legacy_origin_records[ledger_path])} "
+                                  f"to {len(legacy_after[ledger_path])} bytes")
