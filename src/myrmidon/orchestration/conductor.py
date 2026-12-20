@@ -773,6 +773,18 @@ def _tokens_once(transcript: Journal) -> int:
     return total + max(0, latest)
 
 
+def _relay_usage(events: list[dict]) -> dict[str, Counter]:
+    """The last charge per attempt is its settlement or its outstanding hold."""
+    calls = {}
+    for event in events:
+        if event["kind"] in {"relay_reservation", "relay_settlement"}:
+            calls[event["assignment_id"], event["call"]] = event["usage"]
+    totals = {}
+    for (key, _), usage in calls.items():
+        totals.setdefault(key, Counter()).update(usage)
+    return totals
+
+
 def _interrupted_usage(events: list[dict]) -> dict[str, int]:
     """Recover completed native attempts even if the final usage event was lost."""
     counts = dict(prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_calls=0)
@@ -793,7 +805,10 @@ def tokens_used(directory: Path) -> int:
     """Count each transcript once, including legacy and interrupted model calls."""
     measured, reported = Counter(), Counter()
     for path in directory.glob("*.jsonl"):
-        for event in Journal(path).events():
+        events = Journal(path).events()
+        for key, usage in _relay_usage(events).items():
+            measured[key] += usage["prompt_tokens"] + usage["completion_tokens"]
+        for event in events:
             if event["kind"] == "model_call":
                 reply = event.get("response") or event.get("held_response") or {}
                 usage = reply.get("usage") or {}
@@ -1065,8 +1080,9 @@ class Conductor:
         tail = events[events.index(pending) + 1:]
         if ref and Path(ref) != self.journal.path:
             tail = Journal(Path(ref)).events()
-        interrupted = RoleResult("failed", "INTERRUPTED", None, _interrupted_usage(tail),
-                                 ref or key, binding=binding)
+        usage = _relay_usage(tail).get(key) or _interrupted_usage(tail)
+        interrupted = RoleResult("failed", "INTERRUPTED", None, dict(usage), ref or key,
+                                 binding=binding)
         self.journal.emit("role_result", assignment_id=key, role=pending["role"],
                           result=asdict(interrupted), reserved_tokens=reserved, jobs=replaced,
                           provenance_ids=[e.event_id for e in changes])

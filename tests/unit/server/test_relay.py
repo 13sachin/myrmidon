@@ -713,3 +713,135 @@ def test_relay_reports_incomplete_cleanup(cli_env, tmp_path, monkeypatch, capsys
     status = main()
     assert (status, str(state) in capsys.readouterr().err, (tmp_path / "tmp").exists()) == (
         1, True, False)
+
+
+def _assignment(ws_ctx, **changes):
+    from dataclasses import replace
+
+    from myrmidon.orchestration.conductor import assignment
+    from myrmidon.orchestration.roles import Journal
+    from myrmidon.server.relay import AssignmentMeter
+
+    work = assignment(ws_ctx, "lead", "setup", "Instructions", "Task", study_tokens=1000,
+                      session_tokens=500, model_calls=2,
+                      billed_tokens=changes.pop("billed_tokens", 700))
+    work = replace(work, limits=replace(work.limits, **changes))
+    journal = Journal(ws_ctx.workspace.state_dir / "transcripts/lead.jsonl")
+    return AssignmentMeter(work, journal, threading.Event(), input_bound=lambda body: 100)
+
+
+def _request(meter):
+    return {"model": "lead", "messages": meter.opening, "tools": [], "max_tokens": 50}
+
+
+@pytest.mark.parametrize("bound,cap", [
+    ("model_calls", 0), ("study_tokens", 149), ("session_tokens", 149), ("billed_tokens", 149),
+    ("uncached_tokens", 149), ("output_tokens", 49), ("deadline", 1.0)])
+def test_assignment_refusal_precedes_forwarding(relay, ws_ctx, bound, cap):
+    endpoint = Endpoint()
+    meter = _assignment(ws_ctx, **{bound: cap})
+    _, url = relay(endpoint, meter=meter)
+    response = _ask(url, body=_request(meter))
+    assert (response.status_code, _code(response), endpoint.seen) == (429, bound, [])
+    assert meter.limit == bound and meter.cancel.wait(1)
+
+
+@pytest.mark.parametrize("changed", [
+    {"model": "other"}, {"tools": [{"type": "function", "function": {"name": "shell"}}]},
+    {"messages": []}, {"max_tokens": -1}, {"n": 2}])
+def test_unassigned_inference_is_refused(relay, ws_ctx, changed):
+    endpoint = Endpoint()
+    meter = _assignment(ws_ctx)
+    _, url = relay(endpoint, meter=meter)
+    assert _ask(url, body={**_request(meter), **changed}).status_code == 403
+    assert _ask(url, path="/lab/responses", body=_request(meter)).status_code == 403
+    assert not endpoint.seen
+
+
+def test_last_reservation_survives_interruption_and_revocation(relay, ws_ctx):
+    from myrmidon.orchestration.conductor import tokens_used
+
+    entered, release = threading.Event(), threading.Event()
+
+    def pending(request):
+        entered.set()
+        assert release.wait(5)
+        return httpx.Response(200, json={"usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+
+    meter = _assignment(ws_ctx, model_calls=1)
+    _, url = relay(pending, meter=meter)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(_ask, url, body=_request(meter))
+        try:
+            assert entered.wait(5)
+            assert tokens_used(meter.journal.path.parent) == 150
+            assert _code(_ask(url, body=_request(meter))) == "model_calls"
+            meter.close()
+            assert _ask(url, body=_request(meter)).status_code == 401
+        finally:
+            release.set()
+        first.result()
+    assert tokens_used(meter.journal.path.parent) == 150
+    assert meter.usage["model_calls"] == 1
+
+
+def test_retry_and_cut_stream_keep_uncertain_reservation(relay, ws_ctx):
+    from myrmidon.orchestration.conductor import tokens_used
+
+    def chunks():
+        yield b'data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\n'
+        raise httpx.ReadError("interrupted")
+
+    seen = []
+
+    def provider(request):
+        seen.append(json.loads(request.content))
+        if len(seen) == 1:
+            return httpx.Response(503, json={"error": "busy"})
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              content=chunks())
+
+    meter = _assignment(ws_ctx)
+    _, url = relay(provider, meter=meter)
+    assert _ask(url, body=_request(meter)).status_code == 503
+    with pytest.raises(httpx.RemoteProtocolError):
+        _ask(url, body={**_request(meter), "stream": True})
+    assert len(seen) == meter.usage["model_calls"] == 2
+    assert tokens_used(meter.journal.path.parent) == 300
+    assert seen[-1]["stream_options"]["include_usage"]
+
+
+def test_provider_usage_replaces_holds_once_and_charges_retries(relay, ws_ctx):
+    from myrmidon.orchestration.conductor import tokens_used
+
+    prompts = iter([70, 100])
+
+    def answer(request):
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "Done."}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": next(prompts), "completion_tokens": 20,
+                      "prompt_tokens_details": {"cached_tokens": 60},
+                      "completion_tokens_details": {"reasoning_tokens": 15}}})
+
+    meter = _assignment(ws_ctx, uncached_tokens=180)
+    _, url = relay(answer, meter=meter)
+    for _ in range(2):
+        assert _ask(url, body=_request(meter)).status_code == 200
+    assert meter.usage == dict(model_calls=2, prompt_tokens=170, completion_tokens=40,
+                               cached_tokens=120, new_tokens=135)
+    assert meter.final_text == "Done."
+    assert tokens_used(meter.journal.path.parent) == 210
+    assert [e["call"] for e in meter.journal.events()] == [1, 1, 2, 2]
+
+
+def test_assigned_opening_can_select_the_skill_but_cannot_repeat_the_handoff(relay, ws_ctx):
+    from dataclasses import replace
+
+    endpoint = Endpoint()
+    meter = _assignment(ws_ctx)
+    skill = {"type": "function", "function": {"name": "skill_lookup"}}
+    meter.request = replace(meter.request, tools=(skill, {"function": {"name": "doctor"}}))
+    _, url = relay(endpoint, meter=meter)
+    opening = {**_request(meter), "tools": [skill]}
+    assert _ask(url, body=opening).status_code == 200
+    assert _ask(url, body={**opening, "messages": meter.opening * 2}).status_code == 403

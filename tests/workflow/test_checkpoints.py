@@ -676,3 +676,29 @@ def test_native_retry_cannot_spend_another_call(ws_ctx, tmp_path, monkeypatch):
                             lead_completion_fn=unavailable)
     runner.run(recorded.QUESTION)
     assert len(attempts) == 1
+
+
+def test_unsettled_relay_hold_survives_a_restart_and_runner_change(study, tmp_path):
+    from myrmidon.orchestration.roles import Journal
+    from myrmidon.server.relay import AssignmentMeter
+
+    ctx, files, _ = study
+    journal = Journal(ctx.workspace.state_dir / "transcripts/lead.jsonl")
+
+    class Lost:
+        def run(self, request, cancel):
+            meter = AssignmentMeter(request, journal, cancel, lambda body: 100)
+            meter.reserve({"model": request.model_route, "messages": meter.opening,
+                           "max_tokens": 50})
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        conduct(ctx, recorded.QUESTION, runner=Lost(), max_turns=10)
+    later = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
+    assert later.resume(ctx).awaits_approval
+    after = later.requests[0]
+    assert after.limits.model_calls == 9
+    assert after.limits.session_tokens == ctx.config.session.max_episode_tokens - 150
+    assert after.limits.uncached_tokens == ctx.config.session.max_uncached_tokens - 150
+    assert after.billed_tokens == ctx.config.session.max_episode_billed - 150
+    assert after.limits.study_tokens == ctx.config.session.max_tokens - 150

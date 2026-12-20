@@ -443,6 +443,8 @@ allowance records keep their meanings. Older transcripts resume in place.
 | Additional event | When written | Contents |
 | --- | --- | --- |
 | `role_assignment` | Before the role runs | Unique `assignment_id`, role, phase, checkpoint, round, model route, limits, billed allowance, job, watch event, recovery submission, stage, attachment digests, review digest, mandate digest and the ledger position for a review |
+| `relay_reservation` | Before forwarding an inference | `assignment_id`, one-based `call` and reserved `usage` |
+| `relay_settlement` | When that attempt ends | Same identifiers, HTTP `status` (0 if unavailable), `measured`, reported `cached_tokens` (null if unknown) and charged `usage` |
 | `role_result` | After reconciling usage and before changing phase | Matching `assignment_id`, role, provenance references and a `result` with outcome, reason, final text, usage, transcript reference and any error or wait details |
 | `approval_wait` | When a reviewed proposal still needs approval | Separate `review_digest` and `mandate_digest` |
 
@@ -451,3 +453,12 @@ from a person's record for the mandate. A completed role result alone establishe
 neither approval nor a successful booking. The native usage records remain the
 source of native charges, including interrupted requests. The totals in
 `role_result` do not incur a second charge.
+
+For a supervised role, the assignment ID references its relay records in the journal.
+Each attempt counts once, including retries. Its settlement replaces its reservation.
+An outstanding or unmeasured attempt retains the full input bound and output cap
+with no cache credit. The per-call `usage` counts `model_calls`, `prompt_tokens`,
+`completion_tokens`, `cached_tokens` (part of the prompt) and `new_tokens`
+(incremental prompt plus completion). The study and billed totals count the
+whole prompt plus completion. Only unused local allowances and the original
+deadline carry into a restart of interrupted work.
