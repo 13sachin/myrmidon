@@ -132,7 +132,9 @@ def _supplied_pair(ctx):
     source = ws.root / "supplied.gro"
     source.write_text(_gro("OE2"))
     top = ws.root / "supplied.top"
-    top.write_bytes((FIXTURES / "atom_origin" / "glh.top").read_bytes())
+    # Give the model solute charge +1 so neutralisation replaces one water with CL.
+    template = (FIXTURES / "atom_origin" / "glh.top").read_text()
+    top.write_text(template.replace("GLH CD  1  0.7", "GLH CD  1  1.7"))
     compiles(ctx.process, top)
     ctx.process.answer("gromacs", "make_ndx", writes={"-o": "[ System ]\n1 2 3 4 5 6 7\n"})
     return source, top
@@ -165,7 +167,7 @@ def test_step1_supplied_pair_run(ws_ctx):
                 "-po": FIXTURES / "gromacs" / "mdout_2021.6_defaults.mdp"})
     built = _call(ws_ctx, "system_build", structure=source.name, topology=top.name,
                   water="tip3p", box_type="cubic", distance_nm=1.2, solvate=True,
-                  neutralize=True)
+                  neutralize=True, positive_ion="NA", negative_ion="CL")
     _approve_origin_runs(ws_ctx, [built])
     prep, job, _ = _origin_run(ws_ctx, built)
     again = _reopen(ws_ctx)
