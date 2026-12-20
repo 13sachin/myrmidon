@@ -463,10 +463,14 @@ class PreparationSpine:
 
 
 def _changed_artifacts(ws, artifacts) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(a.path for a in artifacts
-                               if a.role not in ATOM_EVIDENCE and (
-                                   not ws.resolve(a.path).is_file() or
-                                   sha256_cached(ws.resolve(a.path)) != a.sha256)))
+    changed = {}
+    for ref in artifacts:
+        if isinstance(ref, ArtifactRef) and ref.role in ATOM_EVIDENCE:
+            continue
+        path = ws.resolve(ref.path)
+        if not path.is_file() or sha256_cached(path) != ref.sha256:
+            changed[ref.path] = None
+    return tuple(changed)
 
 
 def preparation_spine(ws, events: list[ProvenanceEvent]) -> PreparationSpine:
@@ -479,8 +483,7 @@ def preparation_spine(ws, events: list[ProvenanceEvent]) -> PreparationSpine:
     by_id = {e.event_id: e for e in events if e.ok and e.kind == 'call'}
     for event in by_id.values():
         if isinstance(event.result, StructurePreparation):
-            structures_written = [a for a in event.outputs if a.role != 'atom_mapping']
-            stale = _changed_artifacts(ws, [*event.inputs, *structures_written])
+            stale = _changed_artifacts(ws, [*event.inputs, *event.outputs])
             phase = event.result.phase
             structures[phase] = StructurePosition(
                 state=phase + (', stale' if stale else ''), event=event, stale=stale)

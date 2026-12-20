@@ -555,7 +555,6 @@ def test_step4_truncated_candidate_set(ws_ctx, origin_selections):
 
 
 @pytest.mark.parametrize("mode", ["position", "graph"], ids=["methyl-rows", "methyl-set"])
-@pytest.mark.xfail(strict=True, reason="Step 4: ligand origins are lost through assembly")
 def test_step4_mixed_assembly(ws_ctx, origin_selections, monkeypatch, mode):
     protein = _origin_build(ws_ctx, origin_selections[0], "OE2")
     source, _, ligand = _select_copy(ws_ctx, monkeypatch)
