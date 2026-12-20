@@ -618,20 +618,25 @@ def test_staging_a_topology_cannot_copy_sealed_files(ws_ctx, build_inputs, inclu
     assert obs.error.code == "FILE_SEALED"
 
 
-@pytest.mark.parametrize("index", [
-    "[ prot_sort ]\n1 2",
-    "[ prot_sort ]\n1 2 2",
-    "[ prot_sort ]\n1 2 4",
-    "[ prot_sort ]\n2 1 3",
-    "[ prot_sort ]\n1 2 x",
-    "[ prot_sort_source_1 ]\n1 2\n[ prot_sort_target_1 ]\n1",
-    "[ prot_sort_source_1 ]\n1 2\n[ prot_sort_target_1 ]\n1\n"
-    "[ prot_sort_source_2 ]\n3\n[ prot_sort_target_2 ]\n2 3",
+@pytest.mark.parametrize("index,source,output,expected", [
+    ("[ prot_sort ]\n1 2", "COO", "CHOO", None),
+    ("[ prot_sort ]\n1 2 2", "COO", "CHOO", None),
+    ("[ prot_sort ]\n1 2 4", "COO", "CHOO", None),
+    ("[ prot_sort ]\n2 1 3", "COO", "CHOO", None),
+    ("[ prot_sort ]\n1 2 x", "COO", "CHOO", None),
+    ("[ prot_sort_source_1 ]\n1 2\n[ prot_sort_target_1 ]\n1", "COO", "CHOO", None),
+    ("[ prot_sort_source_1 ]\n1 2\n[ prot_sort_target_1 ]\n1\n"
+     "[ prot_sort_source_2 ]\n3\n[ prot_sort_target_2 ]\n2 3", "COO", "CHOO", None),
+    ("[ prot_sort ]\n2 1", "HN", "NCH", {1: [2], 3: [1]}),
+    ("[ prot_sort ]\n2 1", "HN", "NHH", None),
+    ("[ prot_sort ]\n2 1", "HN", "NHN", {1: [2], 2: [1]}),
 ])
-def test_converter_requires_a_complete_element_preserving_reorder(index):
+def test_converter_requires_a_complete_element_preserving_reorder(index, source, output, expected):
     from myrmidon.engines.gromacs.build import _converter_rows
 
-    assert _converter_rows(index, ["C", "O", "O"], ["C", "H", "O", "O"]) is None
+    positions = list(range(1, len(output) + 1))
+    assert _converter_rows(index, list(source), positions,
+                           lambda row, i: source[row - 1] == output[i - 1]) == expected
 
 
 def test_solvation_uses_compiled_templates_and_the_resolved_box_input(ws_ctx, build_inputs):

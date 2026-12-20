@@ -1290,6 +1290,11 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 # pairing with a topology. Keep that pair across those copies.
                 topology = [a for a in event.inputs if a.role in ("topology", "topology.include")]
                 if parent.supplied and not parent.source_event:
+                    if Path(source.path).suffix.lower() == ".pdb":
+                        origins = deposit_origins(policy.artifact(source.path), parent, rows)
+                        for origin in origins:
+                            origin["supplied"] = True
+                        break
                     return supplied(source, rows)
                 if not parent.source_event:
                     return unknown("No supplied origin or unique producer was recorded.")

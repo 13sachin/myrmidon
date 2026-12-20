@@ -249,7 +249,6 @@ def _peptide_replay(ctx, ignore, contradiction=False):
 # the index domain. Coordinates alone cannot establish that H was retained.
 @pytest.mark.parametrize("ignore,combined", [(False, False), (True, False), (True, True)],
                          ids=["kept", "rebuilt", "combined-rebuilt"])
-@pytest.mark.xfail(strict=True, reason="Step 2: retained and created converter rows are not traced")
 def test_step2_converter(ws_ctx, ignore, combined):
     source = _peptide_replay(ws_ctx, ignore)
     args = dict(structure=source.name, forcefield="amber99sb-ildn", water="tip3p",
@@ -280,7 +279,6 @@ def test_step2_contradictory_index(ws_ctx):
              "gmx_pdb2gmx")
 
 
-@pytest.mark.xfail(strict=True, reason="Step 2: real converter origins are missing")
 def test_step2_real_converter(ws_ctx, discovered):
     source, built = _real_protein(ws_ctx, discovered, ignore=True)
     again = _reopen(ws_ctx)

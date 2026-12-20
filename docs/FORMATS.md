@@ -154,11 +154,21 @@ One map can cover several output layouts. They share that measurement.
 
 A mapped layout names a hashed `*.atoms.json` file. Its `source` and any range's
 `parent.source` are artifacts. A source may carry `source_event` for a recorded producer
-or `supplied: true` for a starting structure checked against its topology. A
-`preserves` layout can also mark its input `supplied: true` when boxing precedes the
-first pairing with a topology. A supplied origin identifies the file by SHA-256 and
-counts atom rows from 1. It says nothing about earlier history. A missing producer
+or `supplied: true` for a starting structure checked against its supplied topology
+or the rows of a PDB conversion. A `preserves` layout can also mark its input
+`supplied: true` when boxing precedes the first pairing with a topology. A supplied
+origin identifies the file by SHA-256 and counts atom rows from 1. It says nothing about earlier history. A missing producer
 alone does not establish a supplied origin.
+
+For PDB input, `gmx_pdb2gmx` and `system_build` check the converter's reorder
+index against the original atom rows, the written coordinates and the topology.
+The map uses the original PDB row numbers, including retained hydrogens. A
+supplied PDB answer also reports the model, atom label and serial. With
+`-ignh`, the index counts only retained atoms. The map records discarded input
+hydrogens as inclusive row spans in `omitted` and rebuilt hydrogens as output
+ordinals in `added`, even when the coordinates coincide. A row outside the
+index with no evidence of creation stays unmapped. A missing or contradictory
+index leaves the conversion without a map.
 
 **An approval** is an event with `tool` `mandate_approve` (above, under the mandate).
 

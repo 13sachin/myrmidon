@@ -157,18 +157,19 @@ def _swapped():
     return "\n".join(lines) + "\n"
 
 
-@pytest.mark.parametrize("change", ["positions", "residue", "names"])
+@pytest.mark.parametrize("change", ["positions", "residue", "names", "element"])
 def test_converter_order(ws_ctx, origin_selections, monkeypatch, change):
     gro = stages._gro("OE2")
     selected = origin_selections[0]
-    if change == "names":
+    if change in ("names", "element"):
         source = ws_ctx.workspace.root / "different.pdb"
-        source.write_text((stages.ATOM_ORIGIN / "deposit.pdb").read_text().replace(
-            "OE2", "OX2").replace("GLU", "GLH"))
+        pdb = (stages.ATOM_ORIGIN / "deposit.pdb").read_text().replace("GLU", "GLH")
+        source.write_text(pdb.replace("OE2", "OX2") if change == "names" else
+                          pdb.replace("           O\n", "           C\n", 1))
         selected = _call(ws_ctx, "structure_select", structure=source.name, chains=["A"],
                          keep=["HOH"], build_missing_atoms=False)
     changed = {"positions": _swapped(), "residue": gro.replace("GLH", "ALA"),
-               "names": gro}[change]
+               "names": gro, "element": gro}[change]
     monkeypatch.setattr(stages, "_gro", lambda oxygen: changed)
     built = stages._origin_build(ws_ctx, selected, "OE2")
     answer = _origin(ws_ctx, stages.OXYGENS[0], product=built, output=built.structure)

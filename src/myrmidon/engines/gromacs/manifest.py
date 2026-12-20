@@ -814,15 +814,30 @@ def _solvent_ranges(target: MappedAtoms, product: Gro, manifest: Manifest) -> No
     target.ranges.extend(additions)
 
 
+def standalone_layout(ctx, top: Path, structure: Path) -> Manifest:
+    """Check the written atom order without certifying a preprocessed topology."""
+    from myrmidon.engines.facts import data_dir_of
+    from myrmidon.engines.structure.prepare import load_residue_map, residue_map_file
+
+    data_dir = data_dir_of(ctx.engines)
+    text, _ = expanded_topology(top, (data_dir,) if data_dir else ())
+    labels = load_residue_map(None, top)
+    sidecar = residue_map_file(None, top)
+    _, _, files = _read_under({"structure": structure, "topology": top}, data_dir,
+                              Context(), (sidecar, labels) if sidecar else None)
+    manifest = Manifest(producer=_producer(ctx), files=files)
+    _layout(manifest, text, structure, data_dir, labels.value if not labels.unread else {})
+    if manifest.correspondence["structure"].status != "verified":
+        manifest.status = "unresolved"
+    return manifest
+
+
 def publish_copies(ctx, top: Path, targets: list[MappedAtoms],
                    mapping: AtomMapping | None = None, manifest: Manifest | None = None,
                    *, solvent: tuple[MappedAtoms, Gro] | None = None,
                    final: Path | None = None) -> ArtifactRef:
     """Bind the copies in production order. The last target owns the manifest,
     and each preceding target is an unchanged prefix of its atom order."""
-    from myrmidon.engines.facts import data_dir_of
-    from myrmidon.engines.structure.prepare import load_residue_map, residue_map_file
-
     ws = ctx.workspace
     if mapping is None:
         first = targets[0].ranges[0]
@@ -832,19 +847,7 @@ def publish_copies(ctx, top: Path, targets: list[MappedAtoms],
     mapping.targets.extend(targets)
     mapping.topology = ArtifactRef.from_path(top, "topology", ws.root)
     if manifest is None:
-        # Standalone operations do not run the compiler. Check the names and order
-        # without certifying a preprocessed topology for subsequent compilation.
-        structure = ws.root / mapping.targets[-1].target.path
-        data_dir = data_dir_of(ctx.engines)
-        text, _ = expanded_topology(top, (data_dir,) if data_dir else ())
-        labels = load_residue_map(None, top)
-        sidecar = residue_map_file(None, top)
-        _, _, files = _read_under({"structure": structure, "topology": top}, data_dir,
-                                  Context(), (sidecar, labels) if sidecar else None)
-        manifest = Manifest(producer=_producer(ctx), files=files)
-        _layout(manifest, text, structure, data_dir, labels.value if not labels.unread else {})
-        if manifest.correspondence["structure"].status != "verified":
-            manifest.status = "unresolved"
+        manifest = standalone_layout(ctx, top, ws.root / mapping.targets[-1].target.path)
     if solvent is not None:
         _solvent_ranges(*solvent, manifest)
     if final is not None:

@@ -31,7 +31,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections import Counter, defaultdict, deque
+from collections import defaultdict, deque
+from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
 
@@ -47,7 +48,14 @@ from myrmidon.core.contracts import (
     new_atoms,
     preserves,
 )
-from myrmidon.core.manifest import Context, FileRead, Manifest, SolventReplacement, write_atomically
+from myrmidon.core.manifest import (
+    Context,
+    FileRead,
+    Manifest,
+    SolventReplacement,
+    spans,
+    write_atomically,
+)
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS
 from myrmidon.core.tool import ToolContext, precheck, recorded
@@ -58,7 +66,12 @@ from myrmidon.engines.gromacs.common import read_gro_info, run_gmx, stage_topolo
 from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, molecule_layout, parse_itp_atoms
-from myrmidon.engines.gromacs.manifest import copy_source, copy_target, publish_copies
+from myrmidon.engines.gromacs.manifest import (
+    copy_source,
+    copy_target,
+    publish_copies,
+    standalone_layout,
+)
 from myrmidon.engines.gromacs.prep import (
     SOLVATED_DENSITY,
     Pdb2gmxAnswers,
@@ -307,56 +320,70 @@ def rebox_solute(structure: Path, topology: Path, manifest: Manifest, target: Pa
     return gro, top, ions
 
 
-def _converter_rows(index: str, source: list[str], output: list[str | None]
-                    ) -> dict[int, list[int]] | None:
-    """Map output ordinals to selected rows using the complete pre-hydrogen index.
-
-    A paired source and target group states a set of possible bijections. Only the
-    index supplies the order. The elements check it and locate added hydrogens.
-    """
-    if not source or any(e in ("H", "D") for e in source) or None in output:
-        return None
-    heavy = [i for i, element in enumerate(output, 1) if element != "H"]
-    if len(heavy) != len(source):
+def _converter_rows(index: str, elements: list[str], output: list[int],
+                    matches: Callable[[int, int], bool]) -> dict[int, list[int]] | None:
+    """Locate the complete indexed order among the final rows, allowing insertions."""
+    if not elements:
         return None
     try:
         groups = ndx_groups(index)
     except ValueError:  # No data lost: a malformed index establishes no correspondence.
         return None
     if len(groups) == 1 and groups[0][0] == "prot_sort":
-        pairs = [([row], [i]) for i, row in enumerate(groups[0][1], 1)]
-    else:
-        sources = {k.removeprefix("prot_sort_source_"): v for k, v in groups
-                   if k.startswith("prot_sort_source_")}
-        targets = {k.removeprefix("prot_sort_target_"): v for k, v in groups
-                   if k.startswith("prot_sort_target_")}
-        if (len(groups) != 2 * len(sources)
-                or sources.keys() != targets.keys()):
+        order = groups[0][1]
+        if sorted(order) != list(range(1, len(elements) + 1)):
             return None
-        pairs = [(rows, targets[key]) for key, rows in sources.items()]
-    expected = list(range(1, len(source) + 1))
-    if (sorted(i for rows, _ in pairs for i in rows) != expected
-            or sorted(i for _, rows in pairs for i in rows) != expected):
+
+        # The earliest and latest order-preserving placements bound every
+        # assignment. Only their agreement identifies the retained rows.
+        def place(rows, positions):
+            placed = {}
+            for row in rows:
+                ordinal = next((i for i in positions if matches(row, i)), None)
+                if ordinal is None:
+                    return None
+                placed[ordinal] = [row]
+            return placed
+
+        first = place(order, iter(output))
+        if first and first == place(reversed(order), reversed(output)):
+            return first
+        return None
+
+    # Paired groups describe unordered exchanges. Check each group as a whole
+    # without using coordinates to narrow its set of candidates.
+    sources = {k.removeprefix("prot_sort_source_"): v for k, v in groups
+               if k.startswith("prot_sort_source_")}
+    targets = {k.removeprefix("prot_sort_target_"): v for k, v in groups
+               if k.startswith("prot_sort_target_")}
+    expected = list(range(1, len(elements) + 1))
+    if (len(output) != len(elements) or len(groups) != 2 * len(sources)
+            or sources.keys() != targets.keys()
+            or sorted(i for rows in sources.values() for i in rows) != expected
+            or sorted(i for rows in targets.values() for i in rows) != expected):
         return None
     result = {}
-    for rows, positions in pairs:
-        if not rows or len(rows) != len(positions):
+    for key, rows in sources.items():
+        remaining = set(rows)
+        if len(rows) != len(targets[key]) or len({elements[i - 1] for i in rows}) != 1:
             return None
-        candidates = sorted(rows)
-        elements = {source[row - 1].upper() for row in rows}
-        for position in positions:
-            ordinal = heavy[position - 1]
-            if elements != {output[ordinal - 1].upper()}:
+        for position in targets[key]:
+            ordinal = output[position - 1]
+            matched = next((i for i in remaining if matches(i, ordinal)), None)
+            if matched is None:
                 return None
-            result[ordinal] = candidates
+            remaining.remove(matched)
+            result[ordinal] = sorted(rows)
     return result
 
 
-def _conversion_map(ctx, structure: Path, index: str, manifest: Manifest,
-                    output: Path) -> AtomMapping | None:
-    """Bind just the converted block to the selected rows reported by the index."""
-    source = next((a for a in CALL_INPUTS.get() if a.role == "structure"), None)
-    if source is None or manifest.status != "resolved":
+def _conversion_map(ctx, structure: Path, reorder: Path, manifest: Manifest,
+                    output: Path, ignore_hydrogens: bool) -> AtomMapping | None:
+    """Bind the indexed PDB rows to the converted block before any later copies."""
+    index = reorder.read_text(errors="replace")
+    reorder.unlink()
+    source = artifact(ctx, structure, "structure")
+    if source not in CALL_INPUTS.get() or manifest.status != "resolved":
         return None
     selected = parse_pdb_atoms(structure.read_text(errors="replace"))
     atoms, models, _ = selected.value
@@ -372,39 +399,56 @@ def _conversion_map(ctx, structure: Path, index: str, manifest: Manifest,
             (a.name, a.resname) != (converted.names[i], converted.resnames[i])
             for i, a in enumerate(templates)):
         return None
-    elements = [a.element for a in templates]
-    rows = _converter_rows(index, [a.element for a in atoms], elements)
-    if not rows:
+    omitted = {a.source_row for a in atoms if ignore_hydrogens and a.element in ("H", "D")}
+    retained = [a for a in atoms if a.source_row not in omitted]
+    # Uniform masses cannot distinguish atom identities. In that case require
+    # the topology's type labels to match the PDB element symbols directly.
+    labels = [t.element for t in templates]
+    if len(set(labels)) == 1 and len({a.element for a in atoms}) > 1:
+        labels = [t.atom_type for t in templates]
+    # The converter sorts before adding atoms. With no input H in that sort,
+    # every hydrogen in its product is new, even at an old H position.
+    hydrogen = {i for i, label in enumerate(labels, 1)
+                if label == "H" and templates[i - 1].element == "H"}
+    added = hydrogen if not any(a.element in ("H", "D") for a in retained) else set()
+    eligible = [i for i in range(1, converted.n_atoms + 1) if i not in added]
+    unit = 10.0 ** -converted.decimals
+    positions = converted.positions_nm.round(converted.decimals)
+
+    def matches(row: int, ordinal: int) -> bool:
+        atom = retained[row - 1]
+        i = ordinal - 1
+        template = templates[i]
+        if atom.element != (labels[i] or "").upper():
+            return False
+        # Selected waters occupy their own chain and pdb2gmx renumbers them.
+        water = (atom.resname in water_names() and template.resname in water_names()
+                 and atom.name in ("O", "OW") and template.name == "OW")
+        if not water:
+            if (atom.resname, atom.resseq) != (template.resname, converted.resids[i]):
+                return False
+            if (atom.name != template.name
+                    and not (atom.name in ("O", "OXT") and template.name in ("OC1", "OC2"))
+                    and not (atom.resname == "ILE" and atom.name == "CD1"
+                             and template.name == "CD")):
+                return False
+        return all(abs(x / 10 - y) <= unit / 2 + 1e-12
+                   for x, y in zip(atom.xyz, positions[i], strict=True))
+
+    indexed = _converter_rows(index, [a.element for a in retained], eligible, matches)
+    if not indexed:
         return None
-
-    # Compare each unordered group as a whole. Geometry can contradict the
-    # index, but cannot select a winner in an unresolved exchange.
-    def key(residue, number, name, xyz):
-        if residue in water_names() and name in ("O", "OW"):
-            # Selected waters occupy their own chain and pdb2gmx renumbers them.
-            residue, number, name = "SOL", None, "OW"
-        return residue, number, name, tuple(round(float(x), converted.decimals) for x in xyz)
-
-    groups = defaultdict(list)
-    for ordinal, candidates in rows.items():
-        groups[tuple(candidates)].append(ordinal - 1)
-    for candidates, positions in groups.items():
-        selected_atoms = (atoms[row - 1] for row in candidates)
-        expected = [key(a.resname, a.resseq, a.name, (x / 10 for x in a.xyz))
-                    for a in selected_atoms]
-        actual = [key(converted.resnames[i], converted.resids[i], converted.names[i],
-                      converted.positions_nm[i]) for i in positions]
-        if Counter(expected) != Counter(actual):
-            return None
+    rows = {i: [retained[r - 1].source_row for r in group] for i, group in indexed.items()}
     single = [rows[i][0] if i in rows and len(rows[i]) == 1 else None
-              for i in range(1, len(elements) + 1)]
+              for i in range(1, converted.n_atoms + 1)]
     target = MappedAtoms.selected(artifact(ctx, output, "structure"), single)
-    target.added = [i for i, element in enumerate(elements, 1) if element == "H"]
+    target.added = sorted(added)
     target.candidates = {i: group for i, group in rows.items() if len(group) > 1}
     ws = ctx.workspace
     return AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(), source=source,
                        source_event=ws.ledger.producer(source),
-                       source_atoms=len(atoms), targets=[target])
+                       supplied=ws.ledger.last_output(source.path) is None,
+                       source_atoms=len(atoms), omitted=spans(omitted), targets=[target])
 
 
 def _retained_rows(before: coordinates.Gro | coordinates.GroUnread,
@@ -570,7 +614,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
     decisions: dict[str, list[str]] = {}
     copies: list[MappedAtoms] = []
     wet_atoms = None
-    reorder = run / "reorder.ndx"
+    reorder = run / f"{CALL_EVENT.get()}.reorder.ndx"
     if p.topology is not None:
         top = stage_topology(ctx, run, resolve_in_ws(ctx, p.topology))
         gro = structure
@@ -581,7 +625,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 "-i", str(run / "posre.itp"), "-ff", p.forcefield, "-water", p.water or "none"]
         if p.ignore_hydrogens:
             args.append("-ignh")
-        elif structure.suffix.lower() == ".pdb":
+        if structure.suffix.lower() == ".pdb" and CALL_EVENT.get():
             args += ["-n", str(reorder)]
         answers = None
         try:
@@ -903,9 +947,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
         return stop("manifest", apart[0].message, found=apart)
     mapping_input = []
     if CALL_EVENT.get() and reorder.is_file() and manifest is not None:
-        index = reorder.read_text(errors="replace")
-        reorder.unlink()
-        initial_map = _conversion_map(ctx, structure, index, manifest, run / "processed.gro")
+        initial_map = _conversion_map(ctx, structure, reorder, manifest, run / "processed.gro",
+                                      p.ignore_hydrogens)
     if (CALL_EVENT.get() and gro == structure and p.topology and n_atoms
             and manifest and manifest.status == "resolved"):
         # The final file is a direct copy even when no preparation step ran.
@@ -991,7 +1034,8 @@ class Pdb2gmxRequest(BaseModel):
 
 @recorded("gmx_pdb2gmx", requires={"gromacs"},
           contract=Contract(consumes={"structure": "structure"},
-                            produces=(Produces("structure", layout_of=new_atoms),
+                            produces=(Produces("structure", layout_of=new_atoms,
+                                               mapped_by="atom_mapping"),
                                       Produces("topology"))))
 def pdb2gmx(ctx: ToolContext, params: Pdb2gmxRequest) -> Observation:
     """pdb2gmx on ``structure`` in the named force field and water model: its coordinates and
@@ -999,7 +1043,7 @@ def pdb2gmx(ctx: ToolContext, params: Pdb2gmxRequest) -> Observation:
     structure, forcefield, water = params.structure, params.forcefield, params.water
     ignore_hydrogens, output_prefix = params.ignore_hydrogens, params.output_prefix
     stage = ctx.workspace.stage("prep")
-    source = resolve_in_ws(ctx, structure)
+    source = structure_input(ctx, structure)
     prefix = stage_output(stage, output_prefix).name  # into its own stage
     gro = stage / f"{prefix}.gro"
     top = stage / f"{prefix}.top"
@@ -1010,6 +1054,9 @@ def pdb2gmx(ctx: ToolContext, params: Pdb2gmxRequest) -> Observation:
     ]
     if ignore_hydrogens:
         args.append("-ignh")
+    reorder = stage / f"{CALL_EVENT.get()}.reorder.ndx"
+    if source.suffix.lower() == ".pdb" and CALL_EVENT.get():
+        args += ["-n", str(reorder)]
     proc = run_gmx(ctx, args, cwd=stage)
     command = list(proc.args)
     if proc.returncode != 0 or not gro.exists():
@@ -1028,6 +1075,12 @@ def pdb2gmx(ctx: ToolContext, params: Pdb2gmxRequest) -> Observation:
                            "input structure contains no atoms", **data)
         why = gmx_error(proc)
         return failed("GMX_PDB2GMX_FAILED", why, summary=f"pdb2gmx failed: {why}", **data)
+    mappings = []
+    if CALL_EVENT.get() and reorder.is_file():
+        manifest = standalone_layout(ctx, top, gro)
+        mapping = _conversion_map(ctx, source, reorder, manifest, gro, ignore_hydrogens)
+        if mapping:
+            mappings.append(publish_copies(ctx, top, [], mapping, manifest))
     n_atoms, box = read_gro_info(gro)
     charge = pdb2gmx_charge(proc.stderr + proc.stdout)
     gmx_info = ctx.engines.get("gromacs")
@@ -1053,6 +1106,7 @@ def pdb2gmx(ctx: ToolContext, params: Pdb2gmxRequest) -> Observation:
         artifacts=[
             artifact(ctx, gro, "structure"),
             artifact(ctx, top, "topology"),
+            *mappings,
         ],
         n_atoms=n_atoms,
         box_nm=box,
