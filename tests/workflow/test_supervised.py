@@ -257,16 +257,19 @@ def test_runtime_cannot_include_the_study(ws_ctx, model):
     assert (result.outcome, result.reason, model[1]) == ("failed", "runtime_scope", [])
 
 
-def test_last_study_reservation_is_atomic_across_processes(ws_ctx, model):
+@pytest.mark.parametrize("journals,ceiling", [
+    (("lead", "lead"), 150), (("lead", "lead"), 1000), (("lead", "other"), 150),
+], ids=["study", "assigned-balance", "separate-journals"])
+def test_last_study_reservation_is_atomic_across_processes(ws_ctx, model, journals, ceiling):
     import multiprocessing
 
     from myrmidon.orchestration.conductor import tokens_used
 
     processes = multiprocessing.get_context("fork")
     ready = processes.Barrier(2, timeout=10)
-    ws_ctx.config.session.max_tokens = 150
+    ws_ctx.config.session.max_tokens = ceiling
 
-    def compete():
+    def compete(name):
         external = runner(model, "normal")
 
         def bound(data):
@@ -274,9 +277,13 @@ def test_last_study_reservation_is_atomic_across_processes(ws_ctx, model):
             return 100
 
         external.input_bound = bound
-        run_one(ws_ctx, external, study_tokens=150)
+        journal = Journal(ws_ctx.workspace.state_dir / f"transcripts/{name}.jsonl")
+        conductor = Conductor(ws_ctx, journal=journal, bind=lambda r: (external, r))
+        task = assignment(ws_ctx, "lead", "setup", "", "", session_tokens=500,
+                          study_tokens=150, model_calls=1)
+        conductor._assign(task)
 
-    contenders = [processes.Process(target=compete) for _ in range(2)]
+    contenders = [processes.Process(target=compete, args=(name,)) for name in journals]
     for child in contenders:
         child.start()
     for child in contenders:

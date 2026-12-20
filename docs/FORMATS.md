@@ -461,8 +461,10 @@ byte count, including image bytes, plus the requested output cap. A new native
 lead episode still schedules its closing account from measured growth and
 billing. Interrupted work must fit the remaining local allowances on restart.
 
-The study journal is locked from reading the balance through flushing the
-reservation to disk. A cancellation or deadline before dispatch leaves that
+All conductors lock the study's `transcripts/lead.jsonl` from reading the
+balance through flushing the reservation to disk, even when the conversation
+is recorded elsewhere. The lower of the configured study ceiling and the
+allowance issued against `spent_before` applies. A cancellation or deadline before dispatch leaves that
 reservation charged. Each attempt counts once, including retries.
 A successful response must finish with a stop or tool call and a stream must
 also deliver `[DONE]`. Both token

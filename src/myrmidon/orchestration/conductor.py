@@ -805,10 +805,10 @@ def _interrupted_usage(events: list[dict]) -> dict[str, int]:
 def tokens_used(directory: Path) -> int:
     """Count each transcript once, including legacy and interrupted model calls."""
     measured, reported = Counter(), Counter()
+    results = []
     for path in directory.glob("*.jsonl"):
         events = Journal(path).events()
-        charged = _relay_usage(events)
-        for key, usage in charged.items():
+        for key, usage in _relay_usage(events).items():
             measured[key] += usage["prompt_tokens"] + usage["completion_tokens"]
         for event in events:
             if event["kind"] == "model_call" and "assignment_id" not in event:
@@ -816,10 +816,13 @@ def tokens_used(directory: Path) -> int:
                 usage = reply.get("usage") or {}
                 measured[path.name] += sum(max(0, usage.get(k) or 0)
                                            for k in ("prompt_tokens", "completion_tokens"))
-            elif event["kind"] == "role_result" and event["assignment_id"] not in charged:
-                result = RoleResult(**event["result"])
-                reported[Path(result.transcript_ref).name] += (
-                    result.tokens + event.get("reserved_tokens", 0))
+            elif event["kind"] == "role_result":
+                results.append(event)
+    for event in results:
+        if event["assignment_id"] not in measured:
+            result = RoleResult(**event["result"])
+            reported[Path(result.transcript_ref).name] += (
+                result.tokens + event.get("reserved_tokens", 0))
     return (measured | reported).total()
 
 
@@ -869,6 +872,10 @@ class Conductor:
                  start_lead: Callable | None = None):
         self.ctx = ctx
         self.journal = journal
+        # A caller may choose another transcript for the conversation. Spending
+        # always belongs to the study, across runners and transcript locations.
+        study = _journal(ctx.workspace) if ctx.workspace else journal
+        self.charges = journal if journal.path == study.path else study
         self.bind = bind
         self.max_turns = max_turns
         self.images = images
@@ -960,8 +967,10 @@ class Conductor:
             # Only the lead has a separate billed cap. Other roles draw on the study balance.
             if request.billed_tokens is None:
                 request = replace(request, billed_tokens=request.limits.study_tokens)
-            request = replace(self._remaining(request), journal=self.journal,
-                              study_ceiling=self.ctx.config.session.max_tokens)
+            self.charges.listener = self.journal.listener
+            ceiling = min(self.ctx.config.session.max_tokens,
+                          self._spent() + request.limits.study_tokens)
+            request = replace(self._remaining(request), journal=self.charges, study_ceiling=ceiling)
             runner, request = self.bind(request)
             return self._dispatch(runner, request, cancel, recovery)
         finally:
@@ -982,7 +991,7 @@ class Conductor:
             watched_jobs=(pipeline.watch_jobs(self.ctx, digest=request.mandate_digest)
                           if request.stop_on_wait else ()),
             ledger_size=len(list(ws.ledger.events())) if ws else 0,
-            spent_before=self.ctx.config.session.max_tokens - request.limits.study_tokens,
+            spent_before=request.study_ceiling - request.limits.study_tokens,
             attachments=[a.sha256 for a in request.attachments])
         incident = (pipeline.reserve_operator(self.ctx, recovery, request.mandate_digest,
                                               assignment_id=request.assignment_id)
@@ -1110,7 +1119,7 @@ class Conductor:
             reserved = min(limits["study_tokens"], local or limits["session_tokens"])
         ref = pending.get("transcript_ref")
         tail = events[events.index(pending) + 1:]
-        usage = _relay_usage(tail).get(key)
+        usage = _relay_usage(self.charges.events()).get(key)
         if usage is None:
             if ref and Path(ref) != self.journal.path:
                 tail = Journal(Path(ref)).events()
@@ -1129,11 +1138,11 @@ class Conductor:
                 for e in self.ctx.workspace.ledger.events() if e.event_id in ids]
 
     def _spent(self) -> int:
-        return tokens_used(self.journal.path.parent)
+        return tokens_used(self.charges.path.parent)
 
     def _operator_tokens(self, previous: set[str]) -> int:
         events = self.journal.events()
-        charged = _relay_usage(events)
+        charged = _relay_usage(self.charges.events())
         reported = {}
         for e in events:
             if e["kind"] == "role_result" and e["assignment_id"] in previous:
