@@ -74,6 +74,7 @@ class RoleRequest:
     assigned_stage: str | None = None
     review_digest: str = ""
     transcript_ref: str | None = None
+    journal: "Journal | None" = None
 
     @property
     def binding(self) -> dict:

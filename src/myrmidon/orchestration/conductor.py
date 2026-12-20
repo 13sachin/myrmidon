@@ -920,12 +920,20 @@ class Conductor:
         self._active = cancel
         deadline = request.limits.deadline
         alarm = Timer(max(0, deadline - time.time()), cancel.set) if deadline is not None else None
+        if alarm:
+            alarm.start()
         try:
-            if alarm:
-                alarm.start()
+            balances = {**asdict(request.limits), "billed_tokens": request.billed_tokens}
+            if deadline is not None:
+                balances["deadline"] -= time.time()
+            for name, balance in balances.items():
+                if balance is not None and balance <= 0:
+                    return RoleResult("limit", name, None,
+                                      dict(prompt_tokens=0, completion_tokens=0, model_calls=0),
+                                      request.transcript_ref or request.assignment_id)
             reply = runner.run(request, cancel)
             result = reconcile(request, RoleResult(**vars(reply)))
-            if cancel.is_set() and result.outcome != "limit":
+            if cancel.is_set() and result.outcome not in ("failed", "limit"):
                 return replace(result, outcome="failed", reason="INTERRUPTED", final_text=None)
             if result.reason == "deadline":
                 return replace(result, final_text=None)
@@ -943,7 +951,10 @@ class Conductor:
         if not request.mandate_digest and not snapshot and ws:
             mandate = mandates.read_mandate(ws)
             request = replace(request, mandate_digest=mandate.digest if mandate else None)
-        request = self._remaining(request)
+        # Only the lead has a separate billed cap. Other roles draw on the study balance.
+        if request.billed_tokens is None:
+            request = replace(request, billed_tokens=request.limits.study_tokens)
+        request = replace(self._remaining(request), journal=self.journal)
         runner, request = self.bind(request)
         binding = request.binding
         self.journal.emit(
@@ -1074,8 +1085,8 @@ class Conductor:
                                     pending["assigned_recovery"], key)
         if unmetered and (changes or replaced):
             limits = pending["limits"]
-            reserved = min(limits["study_tokens"], pending["billed_tokens"]
-                           or limits["session_tokens"])
+            local = pending["billed_tokens"] if pending["role"] == "lead" else None
+            reserved = min(limits["study_tokens"], local or limits["session_tokens"])
         ref = pending.get("transcript_ref")
         tail = events[events.index(pending) + 1:]
         if ref and Path(ref) != self.journal.path:
@@ -1160,6 +1171,9 @@ class Conductor:
                 committed = {e.tool for e in self.ctx.workspace.ledger.events()
                              if e.ok and e.event_id in setup_ids}
                 resume = {write_study_protocol.step.name, write_mandate.step.name} <= committed
+            elif record["result"]["outcome"] == "failed" and resume:
+                ws = self.ctx.workspace
+                resume = (ws.root / PROTOCOL_FILE).is_file() and bool(mandates.read_mandate(ws))
             else:
                 resume = resume or record["result"]["outcome"] == "completed"
         elif recorded and not resume:

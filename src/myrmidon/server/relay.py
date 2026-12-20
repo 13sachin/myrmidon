@@ -421,15 +421,17 @@ class Relay:
             self._turns = 0
             self._resumed = (read[0], len(read[1])) if read is not None else None
 
-    def serve(self, port: int = 0) -> ThreadingHTTPServer:
-        """Listen on the loopback address only; the caller runs ``serve_forever``."""
-        relay = self
-
+    def handler(self):
+        """Bind the same HTTP protocol to a listener or one connected socket."""
         class Handler(_Handler):
             pass
 
-        Handler.relay = relay
-        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        Handler.relay = self
+        return Handler
+
+    def serve(self, port: int = 0) -> ThreadingHTTPServer:
+        """Listen on the loopback address only; the caller runs ``serve_forever``."""
+        server = ThreadingHTTPServer(("127.0.0.1", port), self.handler())
         server.daemon_threads = True
         return server
 

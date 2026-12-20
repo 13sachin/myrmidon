@@ -598,6 +598,7 @@ def test_interrupted_lead_keeps_only_the_unused_allowances(study, tmp_path):
     assert after.limits.uncached_tokens == ctx.config.session.max_uncached_tokens - 110
     assert started < after.limits.deadline == before.limits.deadline
     assert review.limits.uncached_tokens == ctx.config.session.max_uncached_tokens
+    assert review.billed_tokens == review.limits.study_tokens
     assert first.cancel.is_set()
 
 

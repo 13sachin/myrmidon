@@ -1,0 +1,254 @@
+"""Conduct a disposable conversation against a recording Chat Completions endpoint."""
+
+import base64
+import hashlib
+import json
+import os
+import socket
+import time
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event, Thread
+
+import pytest
+from tests.conftest import sign
+from tests.workflow import test_conductor as recorded
+
+from myrmidon.cli.agent import _workflow_counts
+from myrmidon.core.workspace import Workspace
+from myrmidon.execution.simulated import SimulatedBackend
+from myrmidon.orchestration.conductor import Conductor, assignment, conduct, read_role_results
+from myrmidon.orchestration.roles import Journal
+from myrmidon.server.supervisor import SupervisedRunner
+
+study = recorded.study
+PROGRAM = Path(__file__).parents[1] / "fixtures/assignment_runner.py"
+CONNECT = socket.socket.connect
+
+
+@pytest.fixture
+def model():
+    received = Event()
+    requests = []
+    replies = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            assert self.path == "/chat/completions"
+            assert self.headers["Authorization"] == "Bearer provider-marker"
+            requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            received.set()
+            message = replies.pop(0) if replies else {"content": "Done."}
+            reason = "tool_calls" if "tool_calls" in message else "stop"
+            result = {"choices": [{"message": {"role": "assistant", **message},
+                                   "finish_reason": reason}],
+                      "usage": {"prompt_tokens": 100, "completion_tokens": 50,
+                                "prompt_tokens_details": {"cached_tokens": 40}}}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        try:
+            yield server.server_address, requests, replies, received
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def runner(model, mode, *paths, timeout=10):
+    host, port = model[0]
+    return SupervisedRunner(["/usr/bin/python3", "-I", "-S", str(PROGRAM), mode, *map(str, paths)],
+                            runtime=(PROGRAM,), base=f"http://{host}:{port}", key="provider-marker",
+                            input_bound=lambda data: 100, timeout=timeout)
+
+
+def run_one(ctx, external, **limits):
+    journal = Journal(ctx.workspace.state_dir / "transcripts/lead.jsonl")
+    conductor = Conductor(ctx, journal=journal, bind=lambda r: (external, r))
+    task = assignment(ctx, "lead", "setup", "Instructions", "Task", session_tokens=500,
+                      study_tokens=1000, model_calls=3,
+                      billed_tokens=limits.pop("billed_tokens", 700))
+    return conductor._assign(replace(task, limits=replace(task.limits, **limits)))
+
+
+@pytest.mark.parametrize("mode,outcome,reason", [
+    ("normal", "completed", ""), ("wait", "waiting_for_person", "Decision required"),
+    ("crash", "failed", "exit"), ("hang", "failed", "timeout"),
+    ("bad_tool", "failed", "protocol"),
+    ("garbage", "failed", "protocol"), ("forge", "failed", "protocol")])
+def test_isolated_process_and_descendants(ws_ctx, model, monkeypatch, mode, outcome, reason):
+    monkeypatch.setenv("PROVIDER_SECRET", "provider-marker")
+    monkeypatch.setenv("OPENAI_API_KEY", "provider-marker")
+    marker = ws_ctx.workspace.root / "private"
+    marker.write_text("hidden")
+    external = runner(model, mode, marker, "/proc/self/environ",
+                      timeout=2 if mode == "hang" else 10)
+    result = run_one(ws_ctx, external)
+    assert (result.outcome, result.reason) == (outcome, reason)
+    assert result.usage == dict(model_calls=1, prompt_tokens=100, completion_tokens=50,
+                                new_tokens=150, cached_tokens=40)
+    assert result.transcript_ref == result.binding["assignment_id"]
+    request, = model[1]
+    report = json.loads(request["messages"][-1]["content"])
+    assert report["denied"] == [str(marker), "/proc/self/environ", "tcp"]
+    assert set(report["env"]) <= {"HOME", "TMPDIR", "LC_CTYPE"}
+    assert report["files"] == [] and not Path(report["cwd"]).exists()
+    for pid in report["pids"]:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+@pytest.mark.parametrize("bound,cap", [
+    ("model_calls", 1), ("study_tokens", 299), ("session_tokens", 199), ("billed_tokens", 299),
+    ("uncached_tokens", 259), ("output_tokens", 99), ("deadline", 1.0)])
+def test_child_cannot_override_a_refusal(ws_ctx, model, bound, cap):
+    result = run_one(ws_ctx, runner(model, "again"), **{bound: cap})
+    assert (result.outcome, result.reason) == ("limit", bound)
+    assert result.usage["model_calls"] == len(model[1]) == (0 if bound == "deadline" else 1)
+
+
+def test_stop_reaps_a_hung_conversation(ws_ctx, model):
+    external = runner(model, "hang")
+    conductor = Conductor(ws_ctx, journal=Journal(ws_ctx.workspace.state_dir / "lead.jsonl"),
+                          bind=lambda r: (external, r))
+    task = assignment(ws_ctx, "lead", "setup", "", "", session_tokens=500,
+                      study_tokens=1000, model_calls=3)
+    results = []
+    thread = Thread(target=lambda: results.append(conductor._assign(task)))
+    thread.start()
+    assert model[3].wait(5)
+    started = time.monotonic()
+    conductor.cancel()
+    thread.join(2)
+    assert time.monotonic() - started < 2 and not thread.is_alive()
+    assert (results[0].outcome, results[0].reason) == ("failed", "INTERRUPTED")
+    for pid in json.loads(model[1][0]["messages"][-1]["content"])["pids"]:
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+
+
+def test_supervised_runner_matches_recorded_study(study, model, monkeypatch):
+    ctx, files, submissions = study
+    root = ctx.workspace.root
+    address, requests, replies, _ = model
+
+    def local(sock, target):
+        assert target == address
+        return CONNECT(sock, target)
+
+    monkeypatch.setattr(socket.socket, "connect", local)
+    expected = json.loads(recorded.GOLDEN.read_text())
+    groups = recorded.script(files)
+    for calls, answer in groups:
+        for index, (name, args) in enumerate(calls):
+            replies.append({"tool_calls": [{"id": str(index), "type": "function",
+                                            "function": {"name": name,
+                                                         "arguments": json.dumps(args)}}]})
+        replies.append({"content": answer})
+
+    def invoke(checkpoint, count, resume=True):
+        fresh = replace(ctx, workspace=Workspace.open(root), backend=SimulatedBackend(),
+                        person=None)
+        result = conduct(fresh, recorded.QUESTION, runner=runner(model, "study"), resume=resume)
+        target = expected[checkpoint]
+        target = target.get("result", target)
+        assert _workflow_counts(fresh.workspace)["stages_completed"] == target["stages_completed"]
+        for key in ("status", "awaits_approval", "report_status"):
+            assert getattr(result, key) == target[key], result.blocker
+        assert [(v.checkpoint, v.decision, v.issues) for v in result.critic_verdicts] == [
+            (v["checkpoint"], v["decision"], v["issues"]) for v in target["verdicts"]]
+        records = read_role_results(fresh.workspace)
+        assert len(records) == count
+        cursor = 0
+        for record, (calls, _), row in zip(records, groups[:count],
+                                            expected["assignments"][:count], strict=True):
+            batch = requests[cursor:cursor + len(calls) + 1]
+            cursor += len(batch)
+            assert len(batch) == record.calls == len(calls) + 1
+            assert record.tokens == 150 * record.calls
+            assert (record.outcome, record.final_text) == (row["outcome"], row["final_text"])
+            assert all(record.binding[k] == row[k] for k in ("role", "phase", "round"))
+            first = batch[0]
+            system, user = first["messages"]
+            assert recorded.opening_digest(system["content"], user["content"][0]["text"],
+                                           root) == row["opening_sha256"]
+            assert [hashlib.sha256(base64.b64decode(p["image_url"]["url"].split(",")[1]))
+                    .hexdigest() for p in user["content"][1:]] == row["attachments"]
+            for i, call in enumerate(batch):
+                assert call["model"] == row["role"]
+                assert [t["function"]["name"] for t in call["tools"]] == row[
+                    "tools" if i else "first_tools"]
+            results = [json.loads(m["content"])["ok"] for m in batch[-1]["messages"]
+                       if m["role"] == "tool"]
+            assert results == [name not in recorded.DENIED for name, _ in calls]
+        assert cursor == len(requests) and recorded.SECRET not in json.dumps(requests)
+        assert recorded.ledger(fresh.workspace) == expected[
+            "ledger_at_stop" if count == 4 else "ledger"]
+
+    invoke("stop", 4, resume=False)
+    invoke("blocked", 4)
+    assert not submissions
+    sign(replace(ctx, workspace=Workspace.open(root)))
+    invoke("completed", 6)
+    invoke("replayed", 6)
+    assert len(submissions) == 2 and not replies
+
+
+def test_crash_on_last_call_cannot_buy_another_attempt(ws_ctx, model):
+    first = conduct(ws_ctx, recorded.QUESTION, runner=runner(model, "crash"), max_turns=1)
+    assert first.status == "stopped"
+    conduct(ws_ctx, recorded.QUESTION, runner=runner(model, "normal"), resume=True)
+    records = read_role_results(ws_ctx.workspace)
+    assert [(r.outcome, r.reason, r.calls) for r in records] == [
+        ("failed", "exit", 1), ("limit", "model_calls", 0)]
+    assert len(model[1]) == 1
+
+
+def test_relay_charges_survive_a_switch_to_an_in_process_runner(ws_ctx, model):
+    from myrmidon.orchestration.roles import RoleResult
+
+    class Replacement:
+        def run(self, request, cancel):
+            self.work = request
+            return RoleResult("waiting_for_person", "Decision", None,
+                              dict(prompt_tokens=0, completion_tokens=0), request.assignment_id)
+
+    external = runner(model, "crash")
+    journal = Journal(ws_ctx.workspace.state_dir / "transcripts/lead.jsonl")
+    task = assignment(ws_ctx, "lead", "setup", "", "", session_tokens=500,
+                      study_tokens=1000, model_calls=3, billed_tokens=700)
+    task = replace(task, limits=replace(task.limits, output_tokens=100))
+    assert Conductor(ws_ctx, journal=journal, bind=lambda r: (external, r))._assign(
+        task).outcome == "failed"
+    replacement = Replacement()
+    conduct(ws_ctx, recorded.QUESTION, runner=replacement)
+    work = replacement.work
+    assert work.limits == replace(task.limits, study_tokens=ws_ctx.config.session.max_tokens - 150,
+                                  model_calls=2, session_tokens=350, output_tokens=50,
+                                  uncached_tokens=task.limits.uncached_tokens - 110)
+    assert work.billed_tokens == 550
+
+
+def test_exhausted_call_count_blocks_dispatch_to_a_different_runner(ws_ctx, model):
+    class Replacement:
+        def run(self, request, cancel):
+            pytest.fail("The interrupted assignment has no model calls left")
+
+    conduct(ws_ctx, recorded.QUESTION, runner=runner(model, "crash"), max_turns=1)
+    conduct(ws_ctx, recorded.QUESTION, runner=Replacement(), resume=True)
+    assert read_role_results(ws_ctx.workspace)[-1].reason == "model_calls"
+
+
+def test_runtime_cannot_include_the_study(ws_ctx, model):
+    external = runner(model, "normal")
+    external.runtime += (ws_ctx.workspace.root.parent,)
+    result = run_one(ws_ctx, external)
+    assert (result.outcome, result.reason, model[1]) == ("failed", "runtime_scope", [])

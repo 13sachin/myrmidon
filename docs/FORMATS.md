@@ -462,3 +462,21 @@ with no cache credit. The per-call `usage` counts `model_calls`, `prompt_tokens`
 (incremental prompt plus completion). The study and billed totals count the
 whole prompt plus completion. Only unused local allowances and the original
 deadline carry into a restart of interrupted work.
+
+### Supervised assignment
+
+The host launches a single command with a fresh working directory and two
+connected sockets. Standard input contains one JSON object with the descriptor
+numbers `tools` and `relay` and a disposable bearer `token`. The tool socket
+sends the opening `messages`, `model`, `tools`, `first_tools` and `result_limits`
+as one JSON line. Each subsequent request line contains `name` and `arguments`
+and receives one observation line. The relay socket speaks HTTP/1.1 with
+`POST /assigned/chat/completions`. The host must supply a safe prompt bound for
+the route and the provider must enforce its completion cap.
+
+Standard output holds a single JSON result with `outcome`, `reason` and
+`final_text`. The host checks a completed answer against the relay and supplies
+the usage and transcript reference itself. Cancellation is polled every 50 ms.
+The supervisor allows one second for the process tree to be killed and reaped.
+The tool session separately waits up to two seconds for an admitted action.
+If it remains unsettled, the workflow stops and blocks automatic replay.
