@@ -128,6 +128,8 @@ def command_result(output, root):
     result = json.loads(output.output)
     assert result["workspace"] == str(root)
     result["workspace"] = "<study>"
+    for item in result["attention"]:
+        item["hint"] = item["hint"].replace(str(root), "<study>")
     return {"exit_code": output.exit_code, "result": result}
 
 

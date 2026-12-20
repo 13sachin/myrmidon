@@ -339,6 +339,18 @@
         }
       ],
       "workspace": "<study>",
+      "attention": [
+        {
+          "study": "test-study",
+          "name": "test-study",
+          "kind": "approval",
+          "subject": "mandate revision 1 (7fc693d37c7f) is not approved yet: the researcher approves it (at most 10 core-h)",
+          "owner": "researcher",
+          "source": "mandate.yaml",
+          "since": null,
+          "hint": "myrmidon approve --study <study>"
+        }
+      ],
       "blocker": "mandate revision 1 (7fc693d37c7f) is not approved yet: the researcher approves it",
       "live_job_ids": [],
       "execution_digest": {},
@@ -391,6 +403,18 @@
       "verdicts": [],
       "lead_episodes": [],
       "workspace": "<study>",
+      "attention": [
+        {
+          "study": "test-study",
+          "name": "test-study",
+          "kind": "approval",
+          "subject": "mandate revision 1 (7fc693d37c7f) is not approved yet: the researcher approves it (at most 10 core-h)",
+          "owner": "researcher",
+          "source": "mandate.yaml",
+          "since": null,
+          "hint": "myrmidon approve --study <study>"
+        }
+      ],
       "blocker": "mandate revision 1 (7fc693d37c7f) is not approved yet: the researcher approves it",
       "live_job_ids": [],
       "execution_digest": {},

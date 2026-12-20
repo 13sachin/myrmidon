@@ -254,7 +254,7 @@ def _workflow_stop(path: Path) -> dict:
             if kind == "phase" and event.get("phase") == "needs_researcher":
                 blocked = blocked or event
                 continue
-            if (kind == ALLOWANCE_EVENT or kind == "decision_uncounted"
+            if (kind in (ALLOWANCE_EVENT, "decision_uncounted", "trace", "resumed")
                     or kind == "phase" and event.get("phase") == "operator_finished"):
                 continue
             if kind == "review_stop" and (not blocked or blocked["blocker"] == event["reason"]):
@@ -307,16 +307,16 @@ def study_attention(ws: Workspace, path: str = "", *,
     if mandate is not None and mandate.status == "needs_input":
         item("mandate", " ".join(mandate.questions), mandates.MANDATE_FILE, None,
              answer_command(ws, mandate))
-    elif (mandate is not None and mandate.digest
-          and mandate.digest not in mandates.approved_digests(ws)
-          and not mandates.pinned_changes(ws, mandate)
+    elif (mandate is not None and mandate.digest and not mandates.pinned_changes(ws, mandate)
           and mandates.compute_digest(ws, mandate) == mandate.digest):
-        review = mandates.proposal_review(ws, mandate)
+        signed = mandate.digest in mandates.approved_digests(ws)
+        proposal_stop = stop.get("kind") == "review_stop" and stop["checkpoint"] == "pre_spend"
+        review = mandates.proposal_review(ws, mandate) if proposal_stop or not signed else None
         if reason := mandates.review_blocker(review, required=False):
             latest = (review["later"] or [review])[-1]
             item("review", reason, latest["event"], since,
                  'myrmidon approve --accept-review "$REASON"')
-        else:
+        elif not signed:
             item("approval", f"{mandates.why_not_holding(ws)} "
                  f"(at most {mandate.ceiling_core_h:g} core-h)", mandates.MANDATE_FILE,
                  None, "myrmidon approve")

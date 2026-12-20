@@ -700,6 +700,7 @@ def test_a_researcher_proceeds_past_a_review_s_findings_only_by_accepting_them(
     phases = [e["phase"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
               if e["kind"] == "phase"]
     decisions = mandate_report(ctx, mandate)[0]["decisions"]
+    assert [(i.kind, i.owner) for i in held.attention] == [("review", "researcher")]
     assert (held.status, held.lead_episodes, held.critic_verdicts) == (
         "needs_researcher", [], [])
     assert (accepted["reason"], "execute" in phases,
@@ -1476,6 +1477,8 @@ def test_a_researcher_reply_to_a_post_analysis_stop_reaches_the_lead_and_the_ref
     assert (stopped.status, len(stopped.critic_verdicts)) == ("needs_researcher", 2)
     waiting = run(unexpected, unexpected)
     assert (waiting.status, waiting.blocker) == ("needs_researcher", stopped.blocker)
+    assert waiting.attention == stopped.attention
+    assert waiting.attention[0].subject == issue
     asked, reviewed = [], []
 
     def lead(model, messages, tools, **kwargs):
@@ -1489,7 +1492,7 @@ def test_a_researcher_reply_to_a_post_analysis_stop_reaches_the_lead_and_the_ref
 
     answered = run(lead, referee, reply=reply)
     assert (answered.status, len(asked), len(reviewed)) == ("completed", 1, 1), answered.blocker
-    assert answered.reply_recorded
+    assert answered.reply_recorded and not answered.attention
     assert issue in asked[0] and reply in asked[0] and reply in reviewed[0]
     decisions = [d for _, d in study_decisions(ctx.workspace.ledger.events())
                  if d.by == "researcher" and d.said == reply]
