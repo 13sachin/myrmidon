@@ -132,6 +132,9 @@ class AtomMapping(AtomSource):
     """Content-bound atom correspondence for the structures written by one event."""
 
     targets: list[MappedAtoms] = Field(default_factory=list)
+    #: Single molecule shared by standalone targets in the same row order.
+    molecule: str = Field(default="", exclude_if=lambda v: not v)
+    atom_names: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     topology: ArtifactRef | None = Field(default=None, exclude_if=lambda v: v is None)
     study: str = Field(default="", exclude_if=lambda v: not v)
     producer: str = Field(default="", exclude_if=lambda v: not v)
@@ -495,17 +498,19 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
             mapped[target.target.path] = ref
     out: list[dict] = []
     for p in contract.produces:
-        if p.layout_of is None:
+        if p.layout_of is None and not p.mapped_by:
             continue
         kind, _ = contract.yields(p, ctx, params, {})
-        layout = p.layout_of(params)
-        if kind is None or layout is None:
+        layout = p.layout_of(params) if p.layout_of else None
+        if kind is None:
             continue
         for art in outputs:
             if canonical(art.role) != kind:
                 continue
             ref = mapped.get(art.path)
             declared = ("mapped", p.mapped_by) if ref and ref.role == p.mapped_by else layout
+            if declared is None:
+                continue
             relation, param = (declared, None) if isinstance(declared, str) else declared
             record = {"output": art.path, "sha256": art.sha256, "relation": relation}
             if param is not None:

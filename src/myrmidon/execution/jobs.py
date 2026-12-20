@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_va
 from pydantic.json_schema import SkipJsonSchema
 
 from myrmidon.config import ComputeDefaults, SlurmDefaults, backend_family
-from myrmidon.core.artifacts import ArtifactRef, sha256_file
+from myrmidon.core.artifacts import ATOM_EVIDENCE, ArtifactRef, sha256_file
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import BASIS_FORMS, Basis, StagePreparation, unresolved
 from myrmidon.core.lineage import (
@@ -1620,7 +1620,9 @@ def _status_tick(ctx, store, job_id, *, timeout, deadline):
     return latest, changed or latest.state != state, progress, line, view
 
 
-@recorded("job_status")
+@recorded("job_status", contract=Contract(produces=(
+    Produces("structure", collected=True, mapped_by="atom_mapping"),
+    Produces("itp", collected=True, mapped_by="atom_mapping"))))
 def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = False
                   ) -> Observation:
     """Poll a tracked job and collect its terminal evidence. A positive wait or an
@@ -1818,7 +1820,8 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
             obs.quiet.add("findings")
             if obs.ok and prior.ok and obs.artifacts and obs.artifacts == prior.outputs:
                 # The linked collection holds the matching hashes and sizes.
-                obs.output_files = [{"role": a.role, "path": a.path} for a in obs.artifacts]
+                obs.output_files = [{"role": a.role, "path": a.path} for a in obs.artifacts
+                                    if a.role not in ATOM_EVIDENCE]
                 obs.quiet.add("artifacts")
         obs.kind, obs.record = "observe", False
     elif not obs.ok and getattr(obs, "collection_pending", False):
@@ -2238,8 +2241,12 @@ class LigandRequest(BaseModel):
 
 @recorded("ligand_parametrize", expensive=True, gate=submission_gate, requires={"acpype"},
           contract=Contract(consumes={"structure": "structure"},
-                            produces=(Produces("structure", layout_of=new_atoms),
-                                      Produces("itp"), Produces("topology"),
+                            produces=(Produces("structure", layout_of=new_atoms,
+                                               mapped_by="atom_mapping"),
+                                      Produces("bonded_structure", collected=True,
+                                               mapped_by="atom_mapping"),
+                                      Produces("itp", mapped_by="atom_mapping"),
+                                      Produces("topology"),
                                       Produces("position_restraints"))))
 def parametrize_ligand(ctx: ToolContext, params: LigandRequest) -> Observation:
     """A small molecule parametrised by the engine that does, in the session when its charge
@@ -2253,8 +2260,10 @@ def parametrize_ligand(ctx: ToolContext, params: LigandRequest) -> Observation:
     made = engine.parametrize_ligand(ctx, params)
     if not isinstance(made, StageJob):
         return made
-    job_id, est = submit_job(ctx, made.spec, kind=made.kind, label=made.label, meta=made.meta)
-    return Observation(ok=True, summary=f"submitted as {job_id}, est. {est} core-h: "
+    job_id, est = submit_job(ctx, made.spec, kind=made.kind, label=made.label,
+                             meta=made.meta, outputs=made.artifacts)
+    return Observation(ok=True, artifacts=made.artifacts,
+                       summary=f"submitted as {job_id}, est. {est} core-h: "
                        f"{made.summary}", job_id=job_id, core_h_estimate=est, placement="job",
                        molecule=made.meta.get("molecule"), command=made.spec.argv)
 

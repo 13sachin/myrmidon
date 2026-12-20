@@ -559,3 +559,24 @@ def test_a_pose_of_other_atoms_is_refused(parametrised, tmp_path, file, text):
     with pytest.raises(Refused) as refusal:
         posed(tmp_path / file, parametrised, tmp_path / "posed.gro")
     assert [f.id for f in refusal.value.findings] == ["LIGAND_ATOMS_NOT_THE_STATES"]
+
+
+@pytest.mark.parametrize("old,new", [
+    ("2.429", "2.431"),  # one position contradicts the other copied rows
+    ("1   c3", "2   c3"),  # repeated topology index
+    ("12.01000", "16.00000"),  # the position belongs to a different element
+    ("1      9   1", "1      8   1"),  # different bonded endpoints
+])
+def test_export_requires_consistent_rows(tmp_path, old, new):
+    from myrmidon.engines.gromacs.ligand import _export_rows
+    from myrmidon.engines.structure.protonation import read_bonded
+
+    mol = read_bonded(LIGAND / "jz4_dictionary_obabel.mol2")
+    gro = tmp_path / "export.gro"
+    text = (LIGAND / "jz4_dictionary_GMX.gro").read_text()
+    itp = (LIGAND / "jz4_dictionary_GMX.itp").read_text()
+    gro.write_text(text)
+    assert _export_rows(mol, gro, itp) == [[i] for i in range(1, 23)]
+    assert old in text or old in itp
+    gro.write_text(text.replace(old, new, 1))
+    assert _export_rows(mol, gro, itp.replace(old, new, 1)) is None

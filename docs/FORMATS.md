@@ -155,7 +155,7 @@ One map can cover several output layouts. They share that measurement.
 A mapped layout names a hashed `*.atoms.json` file. Its `source` and any range's
 `parent.source` are artifacts. A source may carry `source_event` for a recorded producer
 or `supplied: true` for a starting structure checked against its supplied topology
-or the rows of a PDB conversion. A `preserves` layout can also mark its input
+or the input rows of a conversion or parametrisation. A `preserves` layout can also mark its input
 `supplied: true` when boxing precedes the first pairing with a topology. A supplied
 origin identifies the file by SHA-256 and counts atom rows from 1. It says nothing about earlier history. A missing producer
 alone does not establish a supplied origin.
@@ -169,6 +169,22 @@ hydrogens as inclusive row spans in `omitted` and rebuilt hydrogens as output
 ordinals in `added`, even when the coordinates coincide. A row outside the
 index with no evidence of creation stays unmapped. A missing or contradictory
 index leaves the conversion without a map.
+
+A single-molecule map can record `molecule` and `atom_names` in target order.
+For example, `LIG#1 C1` addresses one atom in a selected copy, a bonded molecule,
+or its exported structure or ITP. Each separately selected file starts at copy 1.
+The optional `bonded_structure` artifact is the MOL2 written by parametrisation.
+It and its map stay out of default product listings. Its map traces copied rows
+and identifies hydrogens created before charge calculation. A booked collection
+uses the submission's event and MOL2 digest, so those hydrogens still originate
+at submission. An independently supplied bonded file starts at its own rows.
+
+The GRO and ITP share a map when the topology indices, atom labels, elements
+and bonds verify their common export order. Each position is checked against
+the bonded input in Å, allowing half an intermediate 0.001 Å unit plus half
+a written GRO unit. With no copied positions, a complete graph comparison
+retains all possible source rows in `candidates`. An unfinished search, missing
+evidence or conflicting rows leave the correspondence unknown.
 
 **An approval** is an event with `tool` `mandate_approve` (above, under the mandate).
 

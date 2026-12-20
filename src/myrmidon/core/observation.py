@@ -24,7 +24,7 @@ from pydantic import (
     field_validator,
 )
 
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import ATOM_EVIDENCE, ArtifactRef
 from myrmidon.core.validation import Finding
 
 
@@ -300,7 +300,7 @@ def model_view(obs: Observation) -> dict:
     the default, and was never information. The transcript keeps the full dump."""
     dump = obs.model_dump(mode="json", exclude_none=True)
     for field in ("inputs", "artifacts"):
-        dump[field] = [ref for ref in dump[field] if ref["role"] != "atom_mapping"]
+        dump[field] = [ref for ref in dump[field] if ref["role"] not in ATOM_EVIDENCE]
     dump.pop("result", None)
     data = {k: dump.pop(k) for k in list(dump) if k not in type(obs).model_fields
             and k not in obs.quiet}

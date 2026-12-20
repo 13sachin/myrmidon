@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import cached_property
 
-from myrmidon.core.artifacts import ArtifactRef, sha256_cached
+from myrmidon.core.artifacts import ATOM_EVIDENCE, ArtifactRef, sha256_cached
 from myrmidon.core.contracts import canonical
 from myrmidon.core.lineage import (
     COLLECTS,
@@ -464,8 +464,9 @@ class PreparationSpine:
 
 def _changed_artifacts(ws, artifacts) -> tuple[str, ...]:
     return tuple(dict.fromkeys(a.path for a in artifacts
-                               if not ws.resolve(a.path).is_file() or
-                               sha256_cached(ws.resolve(a.path)) != a.sha256))
+                               if a.role not in ATOM_EVIDENCE and (
+                                   not ws.resolve(a.path).is_file() or
+                                   sha256_cached(ws.resolve(a.path)) != a.sha256)))
 
 
 def preparation_spine(ws, events: list[ProvenanceEvent]) -> PreparationSpine:

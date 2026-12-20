@@ -288,3 +288,24 @@ def test_supplied_box_order(ws_ctx):
     topology.write_text(topology.read_text() + "\n")
     answer = _origin(ws_ctx, "ACT#1 C1", product=made, output=output)
     assert answer["status"] == "unknown"
+
+
+def test_charge_collection_without_bonded_input(ws_ctx, monkeypatch):
+    """Lost conversion evidence leaves the charge products usable but untraceable."""
+    from tests.workflow import test_atom_witness as witness
+
+    from myrmidon.engines.gromacs import ligand
+
+    _, _, selected = witness._select_copy(ws_ctx, monkeypatch)
+    collect = ligand.charged
+
+    def missing_input(ctx, run, facts, *args):
+        made = collect(ctx, run, facts, *args)
+        (run / (facts["molecule"] + "_h.mol2")).unlink()
+        return made
+
+    monkeypatch.setattr(ligand, "charged", missing_input)
+    made = witness._parameterize(ws_ctx, selected, booked=True)
+    assert made.ok
+    answer = _origin(ws_ctx, "LIG#1 C1", product=made, output=_structure(made))
+    assert answer["status"] == "unknown"

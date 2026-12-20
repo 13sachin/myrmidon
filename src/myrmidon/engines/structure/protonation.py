@@ -171,7 +171,11 @@ def _place(graph, reference, resname: str):
     conformer = Chem.Conformer(placed.GetNumAtoms())
     position = reference.GetConformer()
     for i, j in enumerate(matches[0]):
-        _named(placed.GetAtomWithIdx(i), atom_name(reference.GetAtomWithIdx(j)), resname)
+        original = reference.GetAtomWithIdx(j)
+        atom = placed.GetAtomWithIdx(i)
+        _named(atom, atom_name(original), resname)
+        if original.HasProp("_source_row"):
+            atom.SetIntProp("_source_row", original.GetIntProp("_source_row"))
         conformer.SetAtomPosition(i, Point3D(*position.GetAtomPosition(j)))
     placed.RemoveAllConformers()
     placed.AddConformer(conformer, assignId=True)
@@ -354,7 +358,7 @@ def state_mol(graph, deposited: Path, entry: dict):
     from myrmidon.knowledge.databases import ccd_rdkit_mol
 
     heavy, resname, bonds = _deposit(deposited)
-    where = {a.name.strip(): (a.x, a.y, a.z) for a in heavy}
+    where = {a.name.strip(): a for a in heavy}
     by_name = all(atom_name(a) for a in graph.GetAtoms())
     if by_name:
         reference = _heavy_atoms(graph)
@@ -383,7 +387,12 @@ def state_mol(graph, deposited: Path, entry: dict):
             needs=["structure", "smiles"], details={"extra": extra, "missing": missing})])
     conformer = Chem.Conformer(reference.GetNumAtoms())
     for i, name in enumerate(names):
-        conformer.SetAtomPosition(i, Point3D(*where[name]))
+        source = where[name]
+        conformer.SetAtomPosition(i, Point3D(*source.xyz))
+        atom = reference.GetAtomWithIdx(i)
+        if (len(where) == len(heavy) and source.element_stated
+                and source.element.upper() == atom.GetSymbol().upper()):
+            atom.SetIntProp("_source_row", source.source_row)
     reference.RemoveAllConformers()
     reference.AddConformer(conformer, assignId=True)
     if by_name:
@@ -413,6 +422,7 @@ def with_hydrogens(mol):
         k += 1
         while f"H{k}" in taken:
             k += 1
+        atom.SetBoolProp("_added_hydrogen", True)
         _named(atom, f"H{k}", resname)
         taken.add(f"H{k}")
     return made

@@ -17,9 +17,13 @@ import shutil
 import time
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.access import SessionPolicy
+from myrmidon.core.artifacts import ArtifactRef, sha256_file
+from myrmidon.core.contracts import AtomMapping, MappedAtoms
 from myrmidon.core.evidence import PreparedForm
+from myrmidon.core.manifest import spans
 from myrmidon.core.observation import Observation, failed, refused
+from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS, collection_event_id
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
@@ -36,12 +40,14 @@ from myrmidon.engines.structure import gro as coordinates
 from myrmidon.engines.structure.gro import GroUnread, header
 from myrmidon.engines.structure.prepare import parse_pdb_atoms
 from myrmidon.engines.structure.protonation import (
+    _MAX_MATCHES,
     ATOMIC_NUMBER,
     _complete_pdb,
     _heavy_atoms,
     _place,
     _same_stereo,
     _session_env,
+    _skeleton,
     _stated_elements,
     atom_name,
     hydrogen_count,
@@ -406,6 +412,8 @@ def state_of(params, given: Path, entry: dict):
         except ValueError as exc:
             raise Refused([Precondition(id="LIGAND_STRUCTURE_UNREAD", message=str(exc),
                                         needs=["structure"])]) from exc
+        for atom in drawn.GetAtoms():
+            atom.SetIntProp("_source_row", atom.GetIdx() + 1)
         mol = with_names(with_hydrogens(drawn), params.name or "LIG")
     else:
         graph = Chem.MolFromSmiles(params.smiles)
@@ -440,6 +448,149 @@ def _one_ph_state(start, ph: float):
         "near this pH): " + "; ".join(smiles),
         suggestion="name the one meant: its SMILES, without ph",
         needs=["smiles", "ph"], details={"smiles": smiles})])
+
+
+def _bonded_map(ctx, given: Path, mol, path: Path, name: str) -> list[ArtifactRef]:
+    """Bind the rows actually copied into the hydrogenated molecule before dispatch."""
+    import numpy as np
+
+    ws = ctx.workspace
+    source = next((a for a in CALL_INPUTS.get() or () if a.role == "structure"), None)
+    if not source or sha256_file(given) != source.sha256:
+        return []
+    try:
+        written = read_bonded(path)
+    except ValueError:
+        # No data lost: an unread conversion cannot witness the row order.
+        return []
+    if ([a.GetAtomicNum() for a in written.GetAtoms()] != [a.GetAtomicNum() for a in mol.GetAtoms()]
+            or not np.allclose(written.GetConformer().GetPositions(),
+                               mol.GetConformer().GetPositions(), atol=2e-4, rtol=0)):
+        return []
+    rows = [a.GetIntProp("_source_row") if a.HasProp("_source_row") else None
+            for a in mol.GetAtoms()]
+    ref = ArtifactRef.from_path(path, "bonded_structure", ws.root)
+    target = MappedAtoms.selected(ref, rows)
+    target.added = [a.GetIdx() + 1 for a in mol.GetAtoms() if a.HasProp("_added_hydrogen")]
+    omitted = []
+    if given.suffix.lower() == ".pdb":
+        atoms, models, _ = _complete_pdb(given.read_text(errors="replace"))
+        if models != 1:
+            return []
+        count = len(atoms)
+        omitted = spans(a.source_row for a in atoms if a.element in ("H", "D"))
+    else:
+        count = mol.GetNumAtoms() - len(target.added)
+    mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(), source=source,
+                          source_event=ws.ledger.producer(source), source_atoms=count,
+                          supplied=ws.ledger.last_output(source.path) is None,
+                          molecule=name, atom_names=[atom_name(a) for a in written.GetAtoms()],
+                          targets=[target], omitted=omitted)
+    try:
+        return [ref, mapping.write(path.parent, ws.root)]
+    except OSError:
+        # No data lost: a failed publication leaves no layout reference.
+        return []
+
+
+def _export_rows(mol, gro: Path, text: str) -> list[list[int]] | None:
+    """Check the common GRO/ITP export against the actual bonded input, in Å.
+
+    Amber writes intermediate coordinates to 0.001 Å. Allow half that unit plus
+    half a GRO unit per component. Never choose between overlapping positions by
+    distance. Only a complete, preserved graph can witness a non-copying export.
+    """
+    import numpy as np
+    from rdkit import Chem
+
+    from myrmidon.engines.gromacs.manifest import read_templates
+    from myrmidon.engines.gromacs.topology_graph import _edges
+
+    product = coordinates.read(gro)
+    n = mol.GetNumAtoms()
+    templates = read_templates(text)
+    if (isinstance(product, GroUnread) or product.n_atoms != n or templates.unread
+            or len(templates.value) != 1):
+        return None
+    name, atoms = next(iter(templates.value.items()))
+    numbers = [a["nr"] for a in parse_itp_atoms(text).value[name]]
+    if (numbers != list(range(1, n + 1)) or list(product.names) != [a.name for a in atoms]
+            or list(product.resnames) != [a.resname for a in atoms]
+            or any(not a.element for a in atoms)):
+        return None
+    chemical = {}
+    edges = _edges(text, {name: n}, chemical)
+    bonds = chemical.get(name, set())
+    if edges.unread or len(bonds) != mol.GetNumBonds():
+        return None
+    xyz = mol.GetConformer().GetPositions()
+    positions = product.positions_nm.round(product.decimals) * 10
+    tolerance = 0.0005 + 5 * 10.0 ** -product.decimals + 1e-12
+    elements = np.array([a.GetSymbol().upper() for a in mol.GetAtoms()])
+    possible = [set(np.flatnonzero((elements == a.element.upper()) &
+                                    (np.abs(xyz - pos) <= tolerance).all(axis=1)))
+                for a, pos in zip(atoms, positions, strict=True)]
+    if all(len(group) == 1 for group in possible):
+        order = [int(next(iter(group))) for group in possible]
+        if len(set(order)) != n or any(mol.GetBondBetweenAtoms(order[i - 1], order[j - 1]) is None
+                                       for i, j in bonds):
+            return None
+        return [[i + 1] for i in order]
+
+    # A partial position copy must admit a complete assignment. With no
+    # position evidence, retain every element- and bond-preserving assignment.
+    copied = any(possible)
+    if copied and not all(possible):
+        return None
+    graph = Chem.RWMol()
+    for atom in atoms:
+        graph.AddAtom(Chem.Atom(atom.element.title()))
+    for i, j in bonds:
+        graph.AddBond(i - 1, j - 1, Chem.BondType.SINGLE)
+    matches = _skeleton(mol).GetSubstructMatches(
+        _skeleton(graph), uniquify=False, maxMatches=_MAX_MATCHES + 1)
+    if len(matches) > _MAX_MATCHES:
+        return None
+    rows = [set() for _ in atoms]
+    for match in matches:
+        if copied and any(j not in possible[i] for i, j in enumerate(match)):
+            continue
+        for i, j in enumerate(match):
+            rows[i].add(j + 1)
+    return [sorted(group) for group in rows] if all(rows) else None
+
+
+def _record_export(ctx, made, bonded: ArtifactRef, producer: str, event: str) -> None:
+    """Bind both products to the molecule that was present at dispatch."""
+    ws = ctx.workspace
+    gro, itp = made.artifacts[:2]
+    try:
+        path = SessionPolicy.of(ctx).artifact(bonded.path)
+        if sha256_file(path) != bonded.sha256:
+            return
+        mol = read_bonded(path)
+        text = ws.resolve(itp.path).read_text()
+        rows = _export_rows(mol, ws.resolve(gro.path), text)
+    except (OSError, ValueError, Refused):
+        # No data lost: unavailable evidence leaves the products unmapped.
+        return
+    if not rows:
+        return
+    name, atoms = next(iter(parse_itp_atoms(text).value.items()))
+    single = [group[0] if len(group) == 1 else None for group in rows]
+    targets = [MappedAtoms.selected(ref, single) for ref in (gro, itp)]
+    for target in targets:
+        target.candidates = {i: group for i, group in enumerate(rows, 1) if len(group) > 1}
+    mapping = AtomMapping(study=ws.root.name, producer=event, source=bonded,
+                          source_event=producer, source_atoms=len(rows), topology=itp,
+                          molecule=name, atom_names=[a["name"] for a in atoms], targets=targets)
+    try:
+        made.artifacts.append(mapping.write(path.parent, ws.root))
+    except OSError:
+        # No data lost: a failed publication leaves no layout reference.
+        return
+    if producer != event:
+        made.inputs.append(bonded)
 
 
 def parametrize_ligand(ctx: ToolContext, params):
@@ -513,9 +664,12 @@ def parametrize_ligand(ctx: ToolContext, params):
              "basis": params.basis.model_dump() if params.basis else None}
     resources = params.resources()
     placement = place(resources, envelope)
+    evidence = _bonded_map(ctx, given, mol, structure, name)
     if not placement.in_session:
-        return _booked(run, argv, resources, facts, placement.reason,
-                       {"PATH": env["PATH"], "OMP_NUM_THREADS": "1"})
+        job = _booked(run, argv, resources, facts, placement.reason,
+                      {"PATH": env["PATH"], "OMP_NUM_THREADS": "1"})
+        job.artifacts.extend(evidence)
+        return job
     started = time.monotonic()
     try:
         proc = process.run(ctx, "acpype", argv, run, env=env, timeout=timeout)
@@ -530,6 +684,9 @@ def parametrize_ligand(ctx: ToolContext, params):
             "price); or charge_method='gas', which costs nothing", molecule=name,
             command=argv, session_envelope=envelope.model_dump())
     made = charged(ctx, run, facts, proc.stdout + proc.stderr, proc.returncode, argv)
+    if made.ok and evidence:
+        made.artifacts.extend(evidence)
+        _record_export(ctx, made, evidence[0], CALL_EVENT.get(), CALL_EVENT.get())
     if made.ok and params.charge_method == "bcc":
         record_charge_pace(ctx, made.n_atoms, time.monotonic() - started, run)
     made.session_envelope, made.placement = envelope.model_dump(), "session"
@@ -574,6 +731,17 @@ def collect_charges(ctx: ToolContext, record, state, exit_code: int | None) -> O
                       log_tail=tail(log, 30))
     code = 0 if state is JobState.COMPLETED else (exit_code if exit_code else 1)
     made = charged(ctx, run, record.meta, log, code, list(record.spec.argv))
+    if made.ok and record.meta.get("event_id"):
+        ws = ctx.workspace
+        submission = ws.ledger.get(record.meta["event_id"])
+        event = collection_event_id(record.job_id)
+        prior = ws.ledger.get(event)
+        if prior:
+            made.artifacts.extend(a for a in prior.outputs if a.role == "atom_mapping")
+        elif submission:
+            for source in submission.outputs:
+                if source.role == "bonded_structure":
+                    _record_export(ctx, made, source, submission.event_id, event)
     elapsed = getattr(ctx.backend, "elapsed_s", None)
     seconds = elapsed(record.handle, record.spec) if made.ok and elapsed else None
     if seconds and record.meta.get("charge_method") == "bcc":

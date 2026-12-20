@@ -419,7 +419,6 @@ def _parameterize(ctx, source, *, mode="position", booked=False):
 
 # Step 3: topology rows and coordinate rows are independently bound to the
 # same bonded MOL2; the two methyl carbons are deliberately reversed.
-@pytest.mark.xfail(strict=True, reason="Step 3: extracted copy rows are not queryable")
 def test_step3_selection_copy(ws_ctx, monkeypatch):
     source, selection, ligand = _select_copy(ws_ctx, monkeypatch)
     again = _reopen(ws_ctx)
@@ -428,7 +427,6 @@ def test_step3_selection_copy(ws_ctx, monkeypatch):
 
 
 @pytest.mark.parametrize("booked", [False, True], ids=["immediate", "collected"])
-@pytest.mark.xfail(strict=True, reason="Step 3: parametrised ligand origins are missing")
 def test_step3_reordered_ligand(ws_ctx, monkeypatch, booked):
     source, _, ligand = _select_copy(ws_ctx, monkeypatch)
     made = _parameterize(ws_ctx, ligand, booked=booked)
@@ -453,8 +451,7 @@ def test_step3_reordered_ligand(ws_ctx, monkeypatch, booked):
 
 
 @pytest.mark.parametrize("mode", [
-    pytest.param("graph", id="symmetric", marks=pytest.mark.xfail(
-        strict=True, reason="Step 3: preserved graph ancestry is missing")),
+    pytest.param("graph", id="symmetric"),
     pytest.param("incomplete", id="missing-bond"),
 ])
 def test_step3_graph_only(ws_ctx, monkeypatch, mode):
@@ -471,7 +468,6 @@ def test_step3_graph_only(ws_ctx, monkeypatch, mode):
         _supplied(again, made, _structure(made), "LIG#1 C2", source, 2, 42)
 
 
-@pytest.mark.xfail(strict=True, reason="Step 3: supplied MOL2 origin is missing")
 def test_step3_independent_mol2(ws_ctx):
     source = _copy(ws_ctx, "acetone.mol2")
     made = _parameterize(ws_ctx, source.name)
@@ -481,7 +477,6 @@ def test_step3_independent_mol2(ws_ctx):
 
 @pytest.mark.parametrize("name,row", [("ethanol.mol2", 6), ("acetone.mol2", 3)],
                          ids=["real-nonsorted", "real-symmetric"])
-@pytest.mark.xfail(strict=True, reason="Step 3: real ACPYPE output has no supplied origin")
 def test_step3_real_parametrisation(ws_ctx, discovered, name, row):
     import subprocess
 

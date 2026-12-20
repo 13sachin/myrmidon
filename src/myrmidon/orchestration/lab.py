@@ -1176,7 +1176,8 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             evidence.append(hop)
             layout = next((r for r in event.layouts if r.get("output") == name), None)
             output = next((a for a in event.outputs if a.path == name
-                           and a.role in ("structure", "geometry")), None)
+                           and a.role in ("structure", "geometry", "itp", "bonded_structure")),
+                          None)
             if not layout or not output or output.sha256 != layout.get("sha256"):
                 return unknown("The event has no matching output and atom layout.")
             if sha256_cached(after) != output.sha256:
@@ -1247,14 +1248,31 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 hop["source"] = name = mapping.source.path
                 event, atom = writers[0], rows
                 continue
-            manifest = _build_manifest(ws, policy, event, ref, mapping, digest)
-            if manifest is None:
-                return unknown("The system layout or its recorded files could not be verified.")
-            ordinal = _ordinal(manifest, atom)
-            if ordinal is None:
-                return unknown(unresolved if isinstance(atom, str) else
-                               "The source rows do not resolve to one atom in this layout.")
-            hop["ordinal"] = ordinal
+            if mapping.molecule:
+                # The single-molecule export is checked as a pair. Neither file
+                # alone establishes the correspondence of its atom indices.
+                if any(t.target not in event.outputs or
+                       sha256_cached(policy.artifact(t.target.path)) != t.target.sha256
+                       for t in mapping.targets):
+                    return unknown("The recorded molecular products could not be verified.")
+                ordinals = atom if isinstance(atom, list) else [
+                    i for i, label in enumerate(mapping.atom_names, 1)
+                    if atom == f"{mapping.molecule}#1 {label}"]
+                if (not ordinals or isinstance(atom, str) and len(ordinals) != 1
+                        or any(not 1 <= i <= len(mapping.atom_names) for i in ordinals)):
+                    return unknown(unresolved)
+            else:
+                manifest = _build_manifest(ws, policy, event, ref, mapping, digest)
+                if manifest is None:
+                    return unknown("The system layout or its recorded files could not be verified.")
+                ordinal = _ordinal(manifest, atom)
+                if ordinal is None:
+                    return unknown(unresolved if isinstance(atom, str) else
+                                   "The source rows do not resolve to one atom in this layout.")
+                ordinals = [ordinal]
+            ordinal = ordinals[0]
+            if len(ordinals) == 1:
+                hop["ordinal"] = ordinal
             if target.copy_of:
                 if target.copy_of not in event.outputs or target.copy_of.sha256 != output.sha256:
                     return unknown("The recorded copy does not match its original.")
@@ -1262,9 +1280,15 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 hop["source_ordinal"] = ordinal
                 atom = [ordinal]
                 continue
-            rows = target.sources(ordinal)
-            if rows is None:
+            supported = [target.sources(i) for i in ordinals]
+            if any(group is None for group in supported):
                 return unknown("The map has no correspondence for this row.")
+            rows = sorted({row for group in supported for row in group})
+            if len(ordinals) > 1 and not all(supported):
+                if rows:
+                    return unknown("The rows mix added and retained atoms.")
+                return answer("ambiguous", [dict(event=event.event_id, output=name, ordinal=i)
+                                            for i in ordinals])
             block = target.block(ordinal)
             parent = block.parent if block and block.parent else mapping
             source = parent.source
@@ -1295,11 +1319,16 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                         for origin in origins:
                             origin["supplied"] = True
                         break
+                    if mapping.molecule:
+                        return answer("exact" if len(rows) == 1 else "ambiguous",
+                                      [dict(supplied=True, sha256=source.sha256, row=i)
+                                       for i in rows])
                     return supplied(source, rows)
                 if not parent.source_event:
                     return unknown("No supplied origin or unique producer was recorded.")
                 event = ws.ledger.get(parent.source_event)
-                written = source.model_copy(update={"role": "structure"})
+                written = (source if source.role == "bonded_structure" else
+                           source.model_copy(update={"role": "structure"}))
                 if not event or written not in event.outputs:
                     return unknown("The recorded producer did not write this source.")
         else:

@@ -760,6 +760,11 @@ def selected_ordinals(output: Path, target: MappedAtoms, atom: str | list[int]) 
     atoms = selected.value[0]
     matches = atom if isinstance(atom, list) else [
         i for i, a in enumerate(atoms, 1) if f"{_residue_label(a)}.{a.name}" == atom]
+    if isinstance(atom, str) and not matches and len({a.residue for a in atoms}) == 1:
+        # A separately selected copy is the only copy in its output file.
+        matches = [i for i, a in enumerate(atoms, 1) if f"{a.resname}#1 {a.name}" == atom]
+        if len(matches) != 1:
+            return []
     if (selected.unread or not matches or any(not 1 <= i <= len(atoms) for i in matches)
             or any(b.end > len(atoms) for b in target.ranges or ())):
         return []
