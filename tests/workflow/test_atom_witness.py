@@ -305,11 +305,13 @@ def _ligand_outputs(mol2, *, shift=0.0):
     gro = [f'    1LIG  {r[1]:>5}{i:5d}' +
            ''.join(f'{float(v)/10+shift:8.3f}' for v in r[2:5])
            for i, r in enumerate(order, 1)]
-    atom_rows = [f'{i} {r[1][0]} 1 LIG {r[1]} {i} 0 '
+    gaff_types = {"C.3": "c3", "C.2": "c", "O.2": "o", "H": "hc"}
+    atom_rows = [f'{i} {gaff_types[r[5]]} 1 LIG {r[1]} {i} 0 '
                  f'{dict(C=12.01,O=16,H=1.008)[r[1][0]]}'
                  for i, r in enumerate(order, 1)]
     bond_rows = [f'{index[int(a)]} {index[int(b)]} 1' for _, a, b, _ in bonds]
-    itp = ('[ atomtypes ]\nC 12.01 0 A .34 .2\nO 16 0 A .3 .2\nH 1.008 0 A .1 .1\n'
+    itp = ('[ atomtypes ]\nc3 12.01 0 A .34 .2\nc 12.01 0 A .34 .2\n'
+           'o 16 0 A .3 .2\nhc 1.008 0 A .1 .1\n'
            '[ moleculetype ]\nLIG 3\n[ atoms ]\n' + '\n'.join(atom_rows) +
            '\n[ bonds ]\n' + '\n'.join(bond_rows) + '\n')
     return {"LIG.acpype/LIG_GMX.gro": "ligand\n" + str(len(gro)) + "\n" +
