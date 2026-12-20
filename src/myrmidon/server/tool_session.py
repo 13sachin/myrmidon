@@ -198,13 +198,14 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
         def call(self, name: str, arguments: dict):
             result = REGISTRY.call(name, session, arguments)
             if request.journal and (not result.ok or request.runner_info):
+                recorded = result.model_copy(update=result.recorded_fields)
                 details = {}
-                if not result.ok and result.error:
-                    error = result.recorded_error or result.error
+                if not recorded.ok and recorded.error:
+                    error = recorded.error
                     names = error.argument_names or (
                         sorted(arguments) if isinstance(arguments, dict) else [])
                     details["refusal"] = {**error.model_dump(), "argument_names": names}
-                data = result.model_dump_json().encode()
+                data = recorded.model_dump_json().encode()
                 request.journal.emit("assignment_tool", assignment_id=request.assignment_id,
                                      name=name, ok=result.ok, provenance_id=result.provenance_id,
                                      result_sha256=hashlib.sha256(data).hexdigest(), **details)

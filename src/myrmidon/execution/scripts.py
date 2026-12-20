@@ -837,7 +837,6 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
     named or given, its kind's declarations, the script and its interpreter, then
     :func:`_gated`."""
     warnings: list[Finding] = []
-    keep = ("kind", "args", "inputs", "outputs", "cwd")
     checked = ["script", "kind", "inputs", "interpreter", "dependencies", "cwd"]
     if params.kind == "glue" and not params.outputs:
         warnings.append(Precondition(
@@ -847,12 +846,15 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
             needs=["outputs"],
         ))
     if not params.script and not params.code:
-        missing = {key: None for finding in warnings for key in finding.needs or ()}
+        # No source means the file and dependency checks below have not run.
+        unchecked = [key for key in ("inputs", "after", "cwd", "outputs", "results", "studies")
+                     if getattr(params, key)]
+        missing = {key: ["<output path>"] for finding in warnings for key in finding.needs or ()}
         return [Precondition(
             id="SCRIPT_SOURCE_MISSING", message="name the script to run, or give its code",
             suggestion="set script to a file in the study, or code to the program",
             needs=["script", "code"]).with_call(
-                params, *keep, "results", code=None, **missing)], checked
+                params, unchecked=unchecked, code="<Python program>", **missing)], checked
     if params.script and params.code:
         return [Precondition(
             id="SCRIPT_SOURCE_CONFLICT", message="a call runs one program: it names a "
@@ -865,7 +867,7 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
             "this one names none: whatever it prints is not read",
             suggestion="a JSON file of name → value, named in `results`",
             needs=["results"],
-        ).with_call(params, *keep, "script", results="RESULTS.json"))
+        ).with_call(params, results="__REPLACE_WITH_RESULTS_PATH__.json"))
     if params.kind == "physics":
         warnings.append(Finding(
             id="SCRIPT_IS_PHYSICS",

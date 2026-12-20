@@ -181,8 +181,9 @@ class Observation(BaseModel):
     provenance_id: str | None = None
     command: list[str] | None = None  # exact argv when a binary ran
     log_tail: str | None = None  # truncated, only on failure
-    # The recorded gate decision when the reply gives a more specific diagnosis.
-    recorded_error: ToolError | None = Field(default=None, exclude=True)
+    # Original fields for the assignment receipt. Finalization still contributes its
+    # usual freshness, changes and provenance to both versions.
+    recorded_fields: dict = Field(default_factory=dict, exclude=True, repr=False)
     # Harness-only hint, never model-visible: False = do not write a ledger
     # event for this call (unchanged job polls). Failures are always recorded.
     record: bool = Field(default=True, exclude=True)
@@ -206,6 +207,12 @@ class Observation(BaseModel):
     # Harness-only: data fields the model is not shown — kept for the code and the record,
     # and on disk beside the file the call wrote (a sidecar, the report)
     quiet: set[str] = Field(default_factory=set, exclude=True)
+
+    def presented(self, **fields) -> Observation:
+        """Change only the reply, retaining the original values for result digests."""
+        original = {key: getattr(self, key) for key in fields}
+        return self.model_copy(update={**fields,
+                                       "recorded_fields": original | self.recorded_fields})
 
     @field_validator("result", mode="before")
     @classmethod

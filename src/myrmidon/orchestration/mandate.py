@@ -305,28 +305,33 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str | None = 
     spec = read_protocol(ws)
     comp = compiled(ctx, spec, mandate.locks)
     approved = held is not None and held.digest == mandate.digest
-    if summary is None:
-        view = mandates.view(ws, mandate, comp, spent, detail=True, pad="  ")
-        text = view["text"]
-        standing = "approved" if approved else "not approved"
-        summary = (f"Mandate revision {mandate.revision} is {standing}. "
-                   f"{spent.used:g} core-h used, {spent.in_flight:g} in flight, "
-                   f"of {mandate.ceiling_core_h:g}.\n{view['preview']}")
-    else:
-        decided = [d for _, d in study_decisions(ws.ledger.events())]
-        text = mandates.render(mandate, spec, comp=comp, spent=spent, detail=True, decided=decided)
-    return Observation(
-        ok=True, summary=summary, path=mandates.MANDATE_FILE, status=mandate.status,
+    decided = [d for _, d in study_decisions(ws.ledger.events())]
+    text = mandates.render(mandate, spec, comp=comp, spent=spent, detail=True, decided=decided)
+    why = mandates.why_not_holding(ws)
+    standing = "approved" if approved else f"not approved: {why}"
+    obs = Observation(
+        ok=True, summary=summary or (
+            f"mandate revision {mandate.revision}, {standing}; {spent.used:g} core-h used, "
+            f"{spent.in_flight:g} in flight, of {mandate.ceiling_core_h:g}"),
+        path=mandates.MANDATE_FILE, status=mandate.status,
         digest=mandate.digest, revision=mandate.revision, questions=mandate.questions,
         estimate_core_h=comp.estimate_core_h, unpriced=list(comp.unpriced),
         stage_prices={name: p.model_dump() for name, p in comp.prices.items()},
         ceiling_core_h=mandate.ceiling_core_h, spent_core_h=spent.total,
         used_core_h=spent.used, in_flight_core_h=spent.in_flight,
         approved=approved,
-        why_not=mandates.why_not_holding(ws),
+        why_not=why,
         watch=mandates.watch_view(mandate),
         watch_defaults=mandate.recovery.watch is None,
         text=text)
+    if summary is not None:
+        return obs
+    view = mandates.view(ws, mandate, comp, spent, detail=True, pad="  ")
+    standing = "approved" if approved else "not approved"
+    return obs.presented(
+        text=view["text"], summary=f"Mandate revision {mandate.revision} is {standing}. "
+        f"{spent.used:g} core-h used, {spent.in_flight:g} in flight, "
+        f"of {mandate.ceiling_core_h:g}.\n{view['preview']}")
 
 
 @recorded("mandate_write")

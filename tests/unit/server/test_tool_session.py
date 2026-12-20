@@ -529,3 +529,54 @@ def test_unsettled_dispatch_blocks_progress_without_hanging(ws_ctx, monkeypatch)
         finally:
             release.set()
         assert runner.pending.result().ok
+
+
+@pytest.mark.parametrize("name,args", [
+    ("catalog_lookup", {"kind": "schema", "query": "absent"}),
+    ("script_run", {}),
+    ("script_run", {"script": "count.py"}),
+])
+def test_assignment_hashes_recorded_refusal(ws_ctx, name, args):
+    import hashlib
+
+    from myrmidon.orchestration.roles import Journal
+
+    ws = ws_ctx.workspace
+    (ws.root / "count.py").write_text("print(1)")
+    journal = Journal(ws.state_dir / "transcripts" / "lead.jsonl")
+    with tool_session(ws_ctx, replace(task(ws_ctx, "lead"), journal=journal), Event()) as request:
+        reply = request.channel.call(name, args)
+    event = ws.ledger.get(reply.provenance_id)
+    receipt, = journal.events()
+    # The ledger sorts object keys. The original observation uses assignment order.
+    if event.findings[0].details == request.binding:
+        event.findings[0].details = request.binding
+    original = reply.model_copy(update={
+        "summary": f"{name} refused: {event.error.message}",
+        "error": event.error, "findings": event.findings})
+    data = original.model_dump_json().encode()
+    assert receipt["result_sha256"] == hashlib.sha256(data).hexdigest()
+
+
+def test_assignment_hashes_mandate_before_preview(ws_ctx):
+    import hashlib
+
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+    from myrmidon.orchestration.roles import Journal
+
+    ws = ws_ctx.workspace
+    (ws.root / "system").write_text("coordinates")
+    written = write_mandate(ws_ctx, MandateStatement(
+        question="Relax", system_files=["system"], ceiling_core_h=1))
+    journal = Journal(ws.state_dir / "transcripts" / "lead.jsonl")
+    work = replace(task(ws_ctx, "lead"), journal=journal, runner_info={"runner": "scripted"})
+    with tool_session(ws_ctx, work, Event()) as request:
+        reply = request.channel.call("mandate_show", {})
+    assert reply.ok
+    receipt, = journal.events()
+    original = reply.model_copy(update={
+        "summary": f"mandate revision 1, not approved: {written.why_not}; "
+                   "0 core-h used, 0 in flight, of 1",
+        "text": written.text})
+    data = original.model_dump_json().encode()
+    assert receipt["result_sha256"] == hashlib.sha256(data).hexdigest()

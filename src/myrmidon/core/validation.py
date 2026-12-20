@@ -17,7 +17,6 @@ A finding is one of three kinds, by its class:
 
 from __future__ import annotations
 
-import json
 from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
@@ -68,23 +67,25 @@ class Precondition(Finding):
     """The call cannot run as made."""
 
     kind: ClassVar[Severity] = "block"
-    _arguments: str = PrivateAttr(default="")
+    _arguments: dict = PrivateAttr(default_factory=dict)
+    _unchecked: tuple[str, ...] = PrivateAttr(default=())
 
-    def with_call(self, request: BaseModel, *keep: str, **replace: str | None) -> Precondition:
-        """Show a repair using the request schema. Keep supplied arguments by name only.
-        A missing value is a placeholder unless the caller supplies a known choice."""
-        supplied = request.model_fields_set.intersection(keep)
-        self._arguments = ", ".join(
-            f"{key}={json.dumps(replace[key]) if replace.get(key) is not None else key}"
-            for key in type(request).model_fields if key in supplied or key in replace)
+    def with_call(self, request: BaseModel, *, unchecked=(), **replace) -> Precondition:
+        """Carry the validated values and substitute only the missing or invalid fields."""
+        self._arguments = request.model_dump(mode="json", exclude_unset=True) | replace
+        self._unchecked = tuple(unchecked)
         return self
 
-    def call_form(self, name: str) -> str:
-        """The example belongs to the reply alone, never to the recorded finding."""
+    def call_form(self, name: str, stopping: list[Finding]) -> str:
+        """Give requirements instead of a retry when other arguments remain unresolved."""
         if not self._arguments:
             return ""
-        label = "Call form (substitute your values)" if self.needs else "Example"
-        return f"\n{label} `{name}({self._arguments})`"
+        if self._unchecked or len(stopping) > 1:
+            needs = [" or ".join(f.needs) for f in stopping if f.needs]
+            return "\nRequired arguments: " + ", ".join([*needs, *self._unchecked])
+        args = ", ".join(f"{key}={value!r}" for key, value in self._arguments.items())
+        label = "Call form (replace placeholders)" if self.needs else "Example"
+        return f"\n{label} `{name}({args})`"
 
 
 class Theirs(Finding):
