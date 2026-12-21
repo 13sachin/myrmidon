@@ -39,7 +39,9 @@ from myrmidon.orchestration.continuation import (
 )
 from myrmidon.orchestration.lab import (
     HANDOFF_LINE,
+    RECORDED_RESUME,
     AttentionItem,
+    _resume_command,
     handoff,
     one_line,
     situation,
@@ -1165,10 +1167,10 @@ class Conductor:
         session's ``max_tokens`` less what every role's recorded sessions have spent."""
         limit = self.ctx.config.session.max_tokens
         used = self._spent()
-        return max(0, limit - used), (
-            f"the study's token ceiling is reached ({used} of {limit} model tokens, all roles "
-            "and resumes): raise [session] max_tokens in the project config, then `myrmidon "
-            "workflow --resume` carries the study on from where it stopped")
+        reason = (f"the study's token ceiling is reached ({used} of {limit} model tokens, "
+                  "all roles and resumes): raise [session] max_tokens in the project config")
+        command = _resume_command(self.ctx.workspace, self.ctx.backend)
+        return max(0, limit - used), reason + (f", then `{command}`" if command else "")
 
     def _episode_budget(self) -> int:
         """The tokens one episode may take, each counted once; what its calls are billed
@@ -1271,7 +1273,7 @@ class Conductor:
             nonlocal instructions
             left, reached = self._allowance()
             if not left:
-                blocked(reached)
+                blocked(reached, ceiling=True)
                 return None
             if capped():
                 return None
@@ -1300,7 +1302,7 @@ class Conductor:
                     blocked(reply.reason)
                 return None
             if reply.stop == StopReason.TOKEN_CEILING:
-                blocked(self._allowance()[1])
+                blocked(self._allowance()[1], ceiling=True)
             elif reply.outcome == "limit":
                 # Committed work stays in the study. The next request starts a new session.
                 self._lead_limit(phase, reply)
@@ -1328,9 +1330,11 @@ class Conductor:
             result.execution_digest = self._digest()
             return json.dumps(digest_summary(result.execution_digest), default=str)
 
-        def blocked(reason):
+        def blocked(reason, *, ceiling=False):
             result.status, result.blocker = "needs_researcher", reason
             digest()
+            if ceiling:
+                reason = reason.partition(", then `")[0] + RECORDED_RESUME
             phase("needs_researcher", blocker=reason, live_job_ids=result.live_job_ids)
             return self._closed(result)
 
@@ -1537,7 +1541,7 @@ class Conductor:
                     continue
                 if work.status == "needs_lead":
                     if not self._allowance()[0]:  # the lead's turn waits for the ceiling
-                        blocked(self._allowance()[1])
+                        blocked(self._allowance()[1], ceiling=True)
                         return False
                     if capped():
                         return False
@@ -1604,7 +1608,7 @@ class Conductor:
                     return False
                 left, reached = self._allowance()
                 if not left:
-                    blocked(reached)
+                    blocked(reached, ceiling=True)
                     return False
                 approval = proposal["approval"]
                 submission = work.submission

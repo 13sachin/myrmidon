@@ -3,6 +3,7 @@
 import json
 import shlex
 
+import pytest
 from tests.conftest import sign
 from tests.workflow import test_conductor as recorded
 
@@ -48,3 +49,29 @@ def test_role_limit(study, tmp_path):
     assert (item.kind, item.owner) == ("limit", "researcher")
     assert read_role_results(ctx.workspace)[-1].reason in item.subject
     assert item.hint and item.hint in (ctx.workspace.root / "STATUS.md").read_text()
+
+
+@pytest.mark.parametrize("simulated", [True, False], ids=["simulated", "unknown"])
+def test_token_ceiling_command(ws_ctx, simulated):
+    from myrmidon.orchestration.conductor import Conductor
+    from myrmidon.orchestration.roles import Journal
+
+    ws = ws_ctx.workspace
+    if not simulated:
+        ws_ctx.backend = None
+    ws_ctx.config.session.max_tokens = 0
+    journal = Journal(ws.state_dir / "transcripts" / "lead.jsonl")
+    conductor = Conductor(ws_ctx, journal=journal, bind=None)
+    result = conductor.run("Relax")
+    assert result.status == "needs_researcher"
+    expected = f"myrmidon workflow --resume --mock --study {ws.root}" if simulated else ""
+    item, = result.attention
+    assert item.hint == expected
+    for message in (conductor._allowance()[1], result.blocker, (ws.root / "STATUS.md").read_text()):
+        assert "--resume" not in message.replace(expected, "")
+        assert expected in message
+    # The journal still holds the original stop. Reopening before a booking cannot
+    # establish the run mode from that record.
+    assert "`myrmidon workflow --resume`" in journal.events()[-1]["blocker"]
+    reopened, = study_card(ws.root, ws.root.parent).attention
+    assert not reopened.hint and "--resume" not in reopened.subject

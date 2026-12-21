@@ -381,10 +381,21 @@ def _workflow_stop(path: Path) -> dict:
     return blocked
 
 
-def _resume_command(ws: Workspace, backend) -> str:
+_RESUME = "myrmidon workflow --resume"
+# The phase record predates mode-aware hints. Keep its value out of displayed reasons.
+RECORDED_RESUME = f", then `{_RESUME}` carries the study on from where it stopped"
+
+
+def _study_command(ws: Workspace, command: str) -> str:
+    return f"{command} --study {shlex.quote(str(ws.root))}" if command else ""
+
+
+def _resume_command(ws: Workspace, backend, *, reply=False) -> str:
     """A later read knows the run mode only from recorded bookings or simulated data."""
     from myrmidon.execution.simulated import SimulatedBackend
 
+    if ws is None:
+        return ""
     if backend is not None:
         simulated = isinstance(backend, SimulatedBackend)
     else:
@@ -393,7 +404,8 @@ def _resume_command(ws: Workspace, backend) -> str:
                      or any(event.synthetic for event in ws.ledger.events()))
         if not simulated:
             return ""
-    return "myrmidon workflow --resume" + (" --mock" if simulated else "")
+    command = _RESUME + (" --mock" if simulated else "")
+    return _study_command(ws, command + (' --reply "$REPLY"' if reply else ""))
 
 
 @_looking()
@@ -413,13 +425,11 @@ def study_attention(ws: Workspace, path: str = "", *,
     policy = SessionPolicy.of(look)
     items = _protected_records(look, path, review=True)
     hidden = {i.source for i in items}
-    where = shlex.quote(str(ws.root))
 
     def item(kind, subject, source, since, hint):
         items.append(AttentionItem(study=path or ws.root.name, name=ws.meta.get("name")
                                    or ws.root.name, kind=kind, subject=subject, owner="researcher",
-                                   source=source, since=since,
-                                   hint=f"{hint} --study {where}" if hint else ""))
+                                   source=source, since=since, hint=hint))
 
     mandate = mandates.read_mandate(ws) if MANDATE_FILE not in hidden else None
     live = ctx.backend if journal and ctx else None
@@ -431,12 +441,17 @@ def study_attention(ws: Workspace, path: str = "", *,
         items.append(_sealed(ws, path, source))
         stop = {}
     since = stop.get("ts")
-    resume = _resume_command(ws, live) if stop and not hidden & {_JOBS, LEDGER_FILENAME} else ""
-    if stop.get("kind") == "review_stop" and stop["checkpoint"] == "post_analysis":
+    report_stop = stop.get("kind") == "review_stop" and stop["checkpoint"] == "post_analysis"
+    resume = ""
+    if stop and not hidden & {_JOBS, LEDGER_FILENAME}:
+        resume = _resume_command(ws, live, reply=report_stop)
+    if isinstance(stop.get("blocker"), str):
+        stop["blocker"] = stop["blocker"].removesuffix(RECORDED_RESUME)
+    if report_stop:
         if hidden:
             item("review", stop["reason"], source, since, "")
         elif stop["digest"] == review_snapshot(look, "post_analysis")["digest"]:
-            item("review", stop["reason"], source, since, resume and resume + ' --reply "$REPLY"')
+            item("review", stop["reason"], source, since, resume)
     elif stop.get("kind") == "role_result":
         result = stop["result"]
         kind = "limit" if result["outcome"] == "limit" else "workflow"
@@ -475,13 +490,13 @@ def study_attention(ws: Workspace, path: str = "", *,
                 item("mandate", decision["preview"], MANDATE_FILE, None, "")
             elif key == "mandate" and mandate.status == "needs_input":
                 item("mandate", " ".join(mandate.questions), MANDATE_FILE, None,
-                     answer_command(ws, mandate))
+                     _study_command(ws, answer_command(ws, mandate)))
             else:
                 item("mandate", reason, MANDATE_FILE, None, "")
         if not signed and not decision["blocked"]:
             item("approval", f"{mandates.why_not_holding(ws)} "
                  f"(at most {mandate.ceiling_core_h:g} core-h)", MANDATE_FILE,
-                 None, "myrmidon approve")
+                 None, _study_command(ws, "myrmidon approve"))
     if proposal_stop and stop["reason"] != review_reason and (
             hidden or stop["digest"] == review_snapshot(look, "pre_spend")["digest"]):
         item("review", stop["reason"], source, since, "")
@@ -492,8 +507,9 @@ def study_attention(ws: Workspace, path: str = "", *,
         items.append(_sealed(ws, path, INBOX_FILENAME))
         questions = []
     for q in questions:
+        options = '|'.join(o.id for o in q.options) or 'OPTION'
         item("inbox", f"{q.subject}: {q.question}", q.entry_id, q.ts,
-             f"myrmidon answer {q.entry_id} {'|'.join(o.id for o in q.options) or 'OPTION'}")
+             _study_command(ws, f"myrmidon answer {q.entry_id} {options}"))
     return sorted(items, key=lambda i: (KINDS.index(i.kind), i.source != source, i.source))
 
 
