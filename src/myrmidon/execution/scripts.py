@@ -849,6 +849,10 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
         # No source means the file and dependency checks below have not run.
         unchecked = [key for key in ("inputs", "after", "cwd", "outputs", "results", "studies")
                      if getattr(params, key)]
+        # No source also means no submission or confinement checks. A job
+        # or a multi-task run may be refused even with a valid program.
+        if not _placement(ctx, params).in_session or (_enforced(ctx) and params.ntasks > 1):
+            unchecked.extend(params.RESOURCE_FIELDS)
         missing = {key: ["<output path>"] for finding in warnings for key in finding.needs or ()}
         return [Precondition(
             id="SCRIPT_SOURCE_MISSING", message="name the script to run, or give its code",

@@ -1010,3 +1010,19 @@ def test_unsolved_script_inputs_have_no_example(ws_ctx, call):
     reply = _run(ws_ctx, **call)
     assert not reply.ok and "`script_run(" not in reply.summary
     assert "inputs" in reply.summary
+
+
+def test_missing_source_does_not_promise_unchecked_resources(ws_ctx):
+    ws_ctx.config.sandbox.mode = "enforce"
+    refused = _run(ws_ctx, ntasks=2)
+    retried = _run(ws_ctx, ntasks=2, code="print(1)")
+    assert refused.error.code == "SCRIPT_SOURCE_MISSING"
+    assert retried.error.code == "SCRIPT_TASKS_UNCONFINED"
+    assert "`script_run(" not in refused.summary and "ntasks" in refused.summary
+
+
+def test_missing_source_lists_all_required_declarations(ws_ctx):
+    refused = _run(ws_ctx, kind="glue", inputs=["absent"])
+    assert refused.error.code == "SCRIPT_SOURCE_MISSING"
+    assert "Required arguments: script or code, outputs" in refused.summary
+    assert "Check: inputs" in refused.summary
