@@ -567,12 +567,13 @@ def build_system(ctx: ToolContext, p) -> Observation:
     search = (Path(gmx.data_dir),) if gmx is not None and gmx.data_dir else ()
     done: list[str] = []
     written: list[tuple[Path, str]] = []
+    maps: list[ArtifactRef] = []
     said: list[str] = []
     facts: dict = {}
     findings: list[Finding] = []
 
     def refs(files) -> list[ArtifactRef]:
-        return [ArtifactRef.from_path(path, role, root=ws.root) for path, role in files]
+        return [ArtifactRef.from_path(path, role, root=ws.root) for path, role in files] + maps
 
     def stop(step: str, why: str, proc=None, found=(), code: str = "") -> Observation:
         """``step`` stopped: refused on its findings, else failed under ``code`` with
@@ -721,7 +722,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         if CALL_EVENT.get():
             target, pose_maps = assembly_target(ctx, made, components)
             copies.append(target)
-            written.extend((ws.root / ref.path, ref.role) for ref in pose_maps)
+            maps.extend(pose_maps)
         findings += made.findings
         if made.net_charge is not None:
             charge = made.net_charge
@@ -982,7 +983,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 written.append((mapped_top, "topology"))
         ref = publish_copies(ctx, mapped_top, copies, initial_map, mapped_layout,
                              solvent=wet_atoms, final=final_copy)
-        written.append((ws.root / ref.path, ref.role))
+        maps.append(ref)
         if p.rebox_from:
             mapping_input.append(ref)
             if manifest is not None:
@@ -993,7 +994,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         ref = publish_copies(ctx, final_top if last_pass else ion_top, [], ions,
                              manifest if last_pass else None,
                              final=final_gro if last_pass and gro != final_gro else None)
-        written.append((ws.root / ref.path, ref.role))
+        maps.append(ref)
     if manifest is not None and mapping_input:
         manifest = manifest.sealed()
         write_atomically(manifest_location(ws, final_top), manifest)

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import ATOM_EVIDENCE, ArtifactRef
 from myrmidon.core.mandate import SPEC_PINS, over_ceiling
 from myrmidon.core.observation import Observation
 from myrmidon.core.simulation import CriteriaSet, Criterion
@@ -204,7 +204,7 @@ def _reused(ws, tool: str, params: dict, *, auto_walltime: bool = False) -> list
         result = view.collections.get(event.event_id) if event.event_id in submitted else event
         if result and result.ok and result.outputs and all(
                 held(ref) for ref in [*event.inputs, *result.inputs, *result.outputs]
-                if ref.role != "atom_mapping"):
+                if ref.role not in ATOM_EVIDENCE):
             return result.outputs
     return None
 

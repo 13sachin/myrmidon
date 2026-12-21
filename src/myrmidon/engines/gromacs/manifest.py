@@ -402,7 +402,6 @@ def _components(text: str, templates, kinds: dict[str, str]) -> tuple[list[Compo
         elements = (dict(Counter(a.element for a in atoms))
                     if atoms and all(a.element is not None for a in atoms) else None)
         kind = kinds.get(mol, "ligand")
-        chain = re.fullmatch(r"Protein_chain_(\w+)", mol)
         first = seen.get(mol, 0) + 1
         seen[mol] = first + copies - 1
         if kind in POPULATIONS and copies > 1:
@@ -412,7 +411,6 @@ def _components(text: str, templates, kinds: dict[str, str]) -> tuple[list[Compo
         else:
             comps += [Component(id=f"{mol}#{first + k}", molecule=mol, kind=kind,
                                 index=first + k, start=start + k * size, atoms_per_copy=size,
-                                chain=chain[1] if chain else "",
                                 charge=charge, elements=elements) for k in range(copies)]
         start += copies * size
     return comps, start - 1
@@ -854,6 +852,8 @@ def publish_copies(ctx, top: Path, targets: list[MappedAtoms],
         last = mapping.targets[-1]
         mapping.targets.append(last.model_copy(update={
             "target": ArtifactRef.from_path(final, "structure", ws.root), "copy_of": last.target}))
+    mapping.chains = {c.id: match[1] for c in manifest.components
+                      if (match := re.fullmatch(r"Protein_chain_(\w+)", c.molecule))}
     ref = mapping.write(top.parent, ws.root)
     manifest.atom_mappings = [FileRead(role=ref.role, path=ref.path, sha256=ref.sha256)]
     manifest.digest = manifest.payload_digest()

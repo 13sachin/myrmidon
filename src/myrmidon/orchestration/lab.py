@@ -986,7 +986,7 @@ class LedgerQueryRequest(BaseModel):
         default="position", description="Trace the coordinate or the parametrised atom row.")
 
 
-def _mapped_output(ws, policy, event, layout, output):
+def _mapped_output(ws, policy, event, layout, output, maps):
     """Check the map and its requested target against the producer's ledger entries."""
     from myrmidon.core.contracts import AtomMapping
 
@@ -995,7 +995,10 @@ def _mapped_output(ws, policy, event, layout, output):
                None)
     if not ref:
         return None
-    mapping = AtomMapping.read(policy.artifact(ref.path), ref.sha256)
+    key = ref.path, ref.sha256
+    if key not in maps:
+        maps[key] = AtomMapping.read(policy.artifact(ref.path), ref.sha256)
+    mapping = maps[key]
     if mapping.study != ws.root.name or mapping.producer != event.event_id:
         return None
     target = next((t for t in mapping.targets if t.target == output), None)
@@ -1025,7 +1028,7 @@ def _build_manifest(ws, policy, event, ref, mapping, digest: str):
     return manifest
 
 
-def _ordinal(manifest, atom) -> int | None:
+def _ordinal(manifest, atom, chains=None) -> int | None:
     from myrmidon.analysis.selection import SelectionFinding, resolve
     from myrmidon.core.manifest import NamedAtom
 
@@ -1041,7 +1044,7 @@ def _ordinal(manifest, atom) -> int | None:
         # the structure's own residue numbers.
         chain, _, number = named.residue.partition(":")
         matches = [c.id for c in manifest.components
-                   if c.kind == named.of and c.chain == chain and chain]
+                   if c.kind == named.of and (chains or {}).get(c.id, c.chain) == chain and chain]
         if len(matches) != 1 or not number.isdigit():
             return None
         named = named.model_copy(update={"of": matches[0], "residue": number})
@@ -1166,6 +1169,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     name, atom = request.output, request.atom
     digest = ""
     topology = []
+    maps = {}
     try:
         if request.run:
             build = _run_build(ws, policy, request.run, evidence)
@@ -1203,7 +1207,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 continue
             if layout.get("relation") != "mapped":
                 return unknown("The operation recorded no atom correspondence for this output.")
-            held = _mapped_output(ws, policy, event, layout, output)
+            held = _mapped_output(ws, policy, event, layout, output, maps)
             if held is None:
                 return unknown("The atom map does not match the recorded producer and output.")
             mapping, target, ref = held
@@ -1271,7 +1275,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 manifest = _build_manifest(ws, policy, event, ref, mapping, digest)
                 if manifest is None:
                     return unknown("The system layout or its recorded files could not be verified.")
-                ordinal = _ordinal(manifest, atom)
+                ordinal = _ordinal(manifest, atom, mapping.chains)
                 if ordinal is None:
                     return unknown(unresolved if isinstance(atom, str) else
                                    "The source rows do not resolve to one atom in this layout.")

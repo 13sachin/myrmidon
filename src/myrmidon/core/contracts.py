@@ -137,6 +137,7 @@ class AtomMapping(AtomSource):
     """Content-bound atom correspondence for the structures written by one event."""
 
     targets: list[MappedAtoms] = Field(default_factory=list)
+    chains: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     #: Single molecule shared by standalone targets in the same row order.
     molecule: str = Field(default="", exclude_if=lambda v: not v)
     atom_names: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -205,9 +206,12 @@ class AtomMapping(AtomSource):
             label = Path(self.topology.path).stem
         suffix = f".{label}" if label else ""
         path = stage / f"{self.producer}{suffix}.atoms.json"
-        with path.open("x") as stream:
-            stream.write(self.model_dump_json())
-        return ArtifactRef.from_path(path, "atom_mapping", root=root)
+        data = self.model_dump_json().encode()
+        with path.open("xb") as stream:
+            stream.write(data)
+        # layout_records verifies the bytes on disk against this digest.
+        return ArtifactRef(path=str(path.relative_to(root)), role="atom_mapping",
+                           sha256=hashlib.sha256(data).hexdigest(), size_bytes=len(data))
 
     @classmethod
     def read(cls, path: Path, digest: str) -> AtomMapping:

@@ -686,11 +686,11 @@ def parametrize_ligand(ctx: ToolContext, params):
             "price); or charge_method='gas', which costs nothing", molecule=name,
             command=argv, session_envelope=envelope.model_dump())
     made = charged(ctx, run, facts, proc.stdout + proc.stderr, proc.returncode, argv)
+    if made.ok and params.charge_method == "bcc":
+        record_charge_pace(ctx, made.n_atoms, time.monotonic() - started, run)
     if made.ok and evidence:
         made.artifacts.extend(evidence)
         _record_export(ctx, made, evidence[0], CALL_EVENT.get(), CALL_EVENT.get())
-    if made.ok and params.charge_method == "bcc":
-        record_charge_pace(ctx, made.n_atoms, time.monotonic() - started, run)
     made.session_envelope, made.placement = envelope.model_dump(), "session"
     # the envelope it ran under, on its ledger event: a report states one the machine's
     # config does not (orchestration/report.py)
