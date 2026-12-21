@@ -70,6 +70,36 @@ def test_export_symmetries(tmp_path, overlap):
                     assert candidates[i] == [3, 5]
 
 
+@pytest.mark.parametrize("exchange", [False, True])
+def test_methyl_exchange_origin(ws_ctx, monkeypatch, exchange):
+    source = witness._copy(ws_ctx, "acetone.mol2")
+    export = witness._ligand_outputs
+
+    def exchanged(*args, **kwargs):
+        files = export(*args, **kwargs)
+        path = next(name for name in files if name.endswith(".gro"))
+        lines = files[path].splitlines()
+        positions = {r[10:15].strip(): r[20:] for r in lines[2:-1]}
+        for a, b in (("C1", "C3"), ("H1", "H4"), ("H2", "H5"), ("H3", "H6")):
+            positions[a], positions[b] = positions[b], positions[a]
+        lines[2:-1] = [r[:20] + positions[r[10:15].strip()] for r in lines[2:-1]]
+        files[path] = "\n".join([*lines, ""])
+        return files
+
+    if exchange:
+        monkeypatch.setattr(witness, "_ligand_outputs", exchanged)
+    made = witness._parameterize(ws_ctx, source.name)
+    again = witness._reopen(ws_ctx)
+    for atom, row in (("LIG#1 C1", 3), ("LIG#1 C3", 5)):
+        answer = witness._origin(again, atom, product=made, output=witness._structure(made))
+        if exchange and answer["status"] == "unknown":
+            assert not answer["origins"]
+            continue
+        assert answer["status"] == ("ambiguous" if exchange else "exact")
+        assert sorted(o["row"] for o in answer["origins"]) == ([3, 5] if exchange else [row])
+        assert all(o["sha256"] == witness._sha(source) for o in answer["origins"])
+
+
 def test_intermediate(ws_ctx, discovered):
     witness._real(ws_ctx, discovered, "acpype")
     first = _charge(ws_ctx, witness._copy(ws_ctx, "acetone.mol2"))
