@@ -720,13 +720,14 @@ def parametrize_ligand(ctx: ToolContext, params):
     # A later import of a working copy or the SDF must see its writer even
     # when no atom correspondence was established for that intermediate.
     intermediates = []
-    for path in (given, structure.with_suffix(".sdf")):
-        try:
-            intermediates.append(ArtifactRef.from_path(path, "conversion_intermediate",
-                                                       ctx.workspace.root))
-        except OSError:
-            # Missing optional evidence does not change the charge calculation.
-            continue
+    if CALL_EVENT.get():
+        for path in (given, structure.with_suffix(".sdf")):
+            try:
+                ref = ArtifactRef.from_path(path, "conversion_intermediate", ctx.workspace.root)
+            except OSError:
+                # No data lost: a missing working file leaves the charge input intact.
+                continue
+            intermediates.append(ref)
     if not placement.in_session:
         job = _booked(run, argv, resources, facts, placement.reason,
                       {"PATH": env["PATH"], "OMP_NUM_THREADS": "1"})

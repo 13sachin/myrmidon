@@ -158,8 +158,11 @@ A mapped layout names a hashed `*.atoms.json` file. Its `source` and any range's
 or `supplied: true` for a starting structure checked against its supplied topology
 or the input rows of a conversion or parametrisation. A `preserves` layout can also mark its input
 `supplied: true` when boxing precedes the first pairing with a topology. A supplied
-origin identifies the file by SHA-256 and counts atom rows from 1. It says nothing about earlier history. A missing producer
-alone does not establish a supplied origin.
+origin identifies the file by SHA-256 and counts atom rows from 1. Its path and
+digest must match an input of the operation or a mandate pin. The same check
+applies to files in the study and in the project directory. The caller must
+have read access, and the file must still match the recorded digest. A missing
+producer alone does not establish a supplied origin.
 
 For PDB input, `gmx_pdb2gmx` and `system_build` check the converter's reorder
 index against the original atom rows, the written coordinates and the topology.
@@ -181,7 +184,10 @@ The optional `bonded_structure` artifact is the MOL2 written by parametrisation.
 It and its map stay out of default product listings. Its map traces copied rows
 and identifies hydrogens created before charge calculation. A booked collection
 uses the submission's event and MOL2 digest, so those hydrogens still originate
-at submission. An independently supplied bonded file starts at its own rows.
+at submission. The working copy and intermediate SDF can appear on the ledger
+as `conversion_intermediate` outputs. They stay out of default product listings
+and retain their writer when read again. An independently supplied bonded file
+starts at its own rows.
 
 The GRO and ITP share a map when the topology indices, atom labels, elements
 and bonds verify their common export order. Each position is checked against
