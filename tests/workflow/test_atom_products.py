@@ -2,6 +2,7 @@
 
 from itertools import permutations, product
 
+import pytest
 from tests.workflow import test_atom_witness as witness
 from tests.workflow.test_atom_witness import discovered as discovered
 
@@ -36,8 +37,14 @@ def test_lone_pair(ws_ctx, discovered):
     assert not any(a.role == "atom_mapping" for a in made.artifacts)
 
 
-def test_export_symmetries(tmp_path):
+@pytest.mark.parametrize("overlap", [False, True])
+def test_export_symmetries(tmp_path, overlap):
     source = witness.INPUT / "acetone.mol2"
+    if overlap:
+        # Two hydrogens occupy one position. Other rows still expose an exchange.
+        text = source.read_text().replace("16.1993 8.7781 9.9828", "16.7726 10.0845 8.8801")
+        source = tmp_path / source.name
+        source.write_text(text)
     mol = read_bonded(source)
     gro, itp, *_ = witness._ligand_outputs(source).values()
     lines = gro.splitlines()
@@ -53,7 +60,7 @@ def test_export_symmetries(tmp_path):
             rows = [r[:20] + positions[exchange.get(n, n)] for r, n in
                     zip(lines[2:-1], labels, strict=True)]
             path.write_text("\n".join([*lines[:2], *rows, lines[-1], ""]))
-            candidates = _export_rows(mol, path, itp)
+            candidates = _export_rows(mol, path, itp, parameters=True)
             for i, label in enumerate(labels):
                 original = 10 - i
                 assert original in candidates[i], exchange

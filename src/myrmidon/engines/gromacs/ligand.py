@@ -566,19 +566,21 @@ def _export_rows(mol, gro: Path, text: str, *, parameters: bool = False
     possible = [set(np.flatnonzero((elements == a.element.upper()) &
                                     (np.abs(xyz - pos) <= tolerance).all(axis=1)))
                 for a, pos in zip(atoms, positions, strict=True)]
+    # A graph automorphism can exchange whole groups of coordinates.
+    # The common GRO/ITP map may narrow candidates by position only if
+    # the persistent identifiers agree with every row, including overlaps.
+    by_name = {atom_name(a): a.GetIdx() for a in mol.GetAtoms()}
+    corroborated = not parameters
+    if len(by_name) == n and by_name.keys() == set(product.names):
+        corroborated = all(by_name[label] in group for label, group in
+                           zip(product.names, possible, strict=True))
     if all(len(group) == 1 for group in possible):
         order = [int(next(iter(group))) for group in possible]
         if len(set(order)) != n or any(mol.GetBondBetweenAtoms(order[i - 1], order[j - 1]) is None
                                        for i, j in bonds):
             return None
-        # A graph automorphism can exchange whole groups of coordinates
-        # while leaving every bond intact. Require the persistent identifiers
-        # on both products to corroborate a unique coordinate assignment.
-        names = [atom_name(mol.GetAtomWithIdx(i)) for i in order]
-        persistent = len(set(names)) == n and set(names) == set(product.names)
-        if (names == list(product.names) if persistent else not parameters):
+        if corroborated:
             return [[i + 1] for i in order]
-        possible = []
 
     # A partial position copy must admit a complete assignment. With no
     # position evidence, retain every element- and bond-preserving assignment.
@@ -594,10 +596,15 @@ def _export_rows(mol, gro: Path, text: str, *, parameters: bool = False
         _skeleton(graph), uniquify=False, maxMatches=_MAX_MATCHES + 1)
     if len(matches) > _MAX_MATCHES:
         return None
+    if copied:
+        consistent = [match for match in matches
+                      if all(j in possible[i] for i, j in enumerate(match))]
+        if not consistent:
+            return None
+        if corroborated:
+            matches = consistent
     rows = [set() for _ in atoms]
     for match in matches:
-        if copied and any(j not in possible[i] for i, j in enumerate(match)):
-            continue
         for i, j in enumerate(match):
             rows[i].add(j + 1)
     return [sorted(group) for group in rows] if all(rows) else None
