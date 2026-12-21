@@ -414,8 +414,6 @@ def state_of(params, given: Path, entry: dict):
         except ValueError as exc:
             raise Refused([Precondition(id="LIGAND_STRUCTURE_UNREAD", message=str(exc),
                                         needs=["structure"])]) from exc
-        for atom in drawn.GetAtoms():
-            atom.SetIntProp("_source_row", atom.GetIdx() + 1)
         mol = with_names(with_hydrogens(drawn), params.name or "LIG")
     else:
         graph = Chem.MolFromSmiles(params.smiles)
@@ -452,6 +450,34 @@ def _one_ph_state(start, ph: float):
         needs=["smiles", "ph"], details={"smiles": smiles})])
 
 
+def _bonded_records(path: Path, mol) -> int:
+    """Check physical atom records because RDKit can silently omit MOL2 lone pairs."""
+    import numpy as np
+
+    text = path.read_text(errors="replace")
+    atoms = [a for a in mol.GetAtoms() if not a.HasProp("_added_hydrogen")]
+    if path.suffix.lower() == ".mol2":
+        block = text.partition("@<TRIPOS>ATOM")[2].partition("@<TRIPOS>")[0]
+        records = [line.split() for line in block.splitlines() if line.strip()]
+        if any(len(r) < 6 for r in records):
+            return 0
+        if [r[1] for r in records] != [atom_name(a) for a in atoms]:
+            return 0
+        elements = [r[5].split(".")[0].upper() for r in records]
+        xyz = [r[2:5] for r in records]
+    else:
+        lines = text.splitlines()
+        if len(lines) < 4 or "V2000" not in lines[3]:
+            return 0
+        records = lines[4:4 + int(lines[3][:3])]
+        elements = [r[31:34].strip().upper() for r in records]
+        xyz = [[r[i:i+10] for i in (0, 10, 20)] for r in records]
+    if elements != [a.GetSymbol().upper() for a in atoms]:
+        return 0
+    positions = mol.GetConformer().GetPositions()[[a.GetIdx() for a in atoms]]
+    return len(records) if np.allclose(np.array(xyz, float), positions, atol=1e-8, rtol=0) else 0
+
+
 def _bonded_map(ctx, given: Path, mol, path: Path, name: str) -> list[ArtifactRef]:
     """Bind the rows actually copied into the hydrogenated molecule before dispatch."""
     import numpy as np
@@ -462,7 +488,10 @@ def _bonded_map(ctx, given: Path, mol, path: Path, name: str) -> list[ArtifactRe
         return []
     try:
         written = read_bonded(path)
-    except ValueError:
+        if not _bonded_records(path, written):
+            return []
+        count = 0 if given.suffix.lower() == ".pdb" else _bonded_records(given, mol)
+    except (OSError, ValueError):
         # No data lost: an unread conversion cannot witness the row order.
         return []
     if ([a.GetAtomicNum() for a in written.GetAtoms()] != [a.GetAtomicNum() for a in mol.GetAtoms()]
@@ -472,8 +501,7 @@ def _bonded_map(ctx, given: Path, mol, path: Path, name: str) -> list[ArtifactRe
     rows = [a.GetIntProp("_source_row") if a.HasProp("_source_row") else None
             for a in mol.GetAtoms()]
     ref = ArtifactRef.from_path(path, "bonded_structure", ws.root)
-    target = MappedAtoms.selected(ref, rows)
-    target.added = [a.GetIdx() + 1 for a in mol.GetAtoms() if a.HasProp("_added_hydrogen")]
+    added = [a.GetIdx() + 1 for a in mol.GetAtoms() if a.HasProp("_added_hydrogen")]
     omitted = []
     if given.suffix.lower() == ".pdb":
         atoms, models, _ = _complete_pdb(given.read_text(errors="replace"))
@@ -482,7 +510,12 @@ def _bonded_map(ctx, given: Path, mol, path: Path, name: str) -> list[ArtifactRe
         count = len(atoms)
         omitted = spans(a.source_row for a in atoms if a.element in ("H", "D"))
     else:
-        count = mol.GetNumAtoms() - len(target.added)
+        if not count:
+            return []
+        records = iter(range(1, count + 1))
+        rows = [None if a.HasProp("_added_hydrogen") else next(records) for a in mol.GetAtoms()]
+    target = MappedAtoms.selected(ref, rows)
+    target.added = added
     mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(), source=source,
                           source_event=ws.ledger.producer(source), source_atoms=count,
                           supplied=ws.ledger.last_output(source.path) is None,
@@ -537,7 +570,13 @@ def _export_rows(mol, gro: Path, text: str) -> list[list[int]] | None:
         if len(set(order)) != n or any(mol.GetBondBetweenAtoms(order[i - 1], order[j - 1]) is None
                                        for i, j in bonds):
             return None
-        return [[i + 1] for i in order]
+        # A graph automorphism can exchange whole groups of coordinates
+        # while leaving every bond intact. Require the persistent identifiers
+        # on both products to corroborate a unique coordinate assignment.
+        names = [atom_name(mol.GetAtomWithIdx(i)) for i in order]
+        if len(set(names)) == n and names == list(product.names):
+            return [[i + 1] for i in order]
+        possible = [set() for _ in atoms]
 
     # A partial position copy must admit a complete assignment. With no
     # position evidence, retain every element- and bond-preserving assignment.
@@ -571,6 +610,8 @@ def _record_export(ctx, made, bonded: ArtifactRef, producer: str, event: str) ->
         if sha256_file(path) != bonded.sha256:
             return
         mol = read_bonded(path)
+        if not _bonded_records(path, mol):
+            return
         text = ws.resolve(itp.path).read_text()
         rows = _export_rows(mol, ws.resolve(gro.path), text)
     except (OSError, ValueError, Refused):
