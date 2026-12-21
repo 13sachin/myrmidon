@@ -24,6 +24,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     computed_field,
 )
 
@@ -66,6 +67,29 @@ class Precondition(Finding):
     """The call cannot run as made."""
 
     kind: ClassVar[Severity] = "block"
+    _arguments: dict = PrivateAttr(default_factory=dict)
+    _unchecked: tuple[str, ...] = PrivateAttr(default=())
+    _required: tuple[str, ...] = PrivateAttr(default=())
+
+    def with_call(self, request: BaseModel, *, unchecked=(), **replace) -> Precondition:
+        """Carry the validated values and substitute only the missing or invalid fields."""
+        self._arguments = request.model_dump(mode="json", exclude_unset=True) | replace
+        self._unchecked = tuple(unchecked)
+        self._required = tuple(k for k in replace if k not in (self.needs or ()))
+        return self
+
+    def call_form(self, name: str, stopping: list[Finding]) -> str:
+        """Give requirements instead of a retry when other arguments remain unresolved."""
+        if not self._arguments:
+            return ""
+        if self._unchecked or len(stopping) > 1:
+            needs = [" or ".join(f.needs) for f in stopping if f.needs]
+            required = ", ".join([*needs, *self._required])
+            check = ", ".join(self._unchecked)
+            return f"\nRequired arguments: {required}" + (f". Check: {check}" if check else "")
+        args = ", ".join(f"{key}={value!r}" for key, value in self._arguments.items())
+        label = "Call form (replace placeholders)" if self.needs else "Example"
+        return f"\n{label} `{name}({args})`"
 
 
 class Theirs(Finding):

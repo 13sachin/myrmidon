@@ -308,7 +308,7 @@ def test_a_setup_the_lead_endpoint_stalled_is_asked_again_when_the_workflow_runs
     with the endpoint's status as its blocker, and the next run asks the setup again before
     any review."""
     _proposed(ws_ctx)
-    eps = tmp_path / "eps"
+    eps = ws_ctx.workspace.state_dir / "sessions"
 
     def down(model, messages, tools, **kwargs):
         raise HTTPError(529, "overloaded")
@@ -537,7 +537,7 @@ def test_a_current_draft_cannot_bypass_an_unfinished_approved_stage(
     from myrmidon.execution.backend import JobSpec
     from myrmidon.execution.jobstore import open_jobstore
 
-    eps = tmp_path / "eps"
+    eps = ws_ctx.workspace.state_dir / "sessions"
     ws = ws_ctx.workspace
     run = _proposed(ws_ctx)
     first = WorkflowRunner(
@@ -1048,7 +1048,7 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
     from myrmidon.server.agent.loop import StopReason
 
     assert sum(runs) == MAX_ALLOWANCE_STOPS
-    eps = tmp_path / "eps"
+    eps = ws_ctx.workspace.state_dir / "sessions"
     run = _proposed(ws_ctx)
     WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
                    critic_completion_fn=scripted(says("approve"))).run(QUESTION)
@@ -1161,7 +1161,7 @@ def test_a_positive_tool_wait_delivers_one_live_wake_before_the_job_ends(
     from myrmidon.server.agent.loop import StopReason
 
     ws = ws_ctx.workspace
-    eps = tmp_path / "eps"
+    eps = ws_ctx.workspace.state_dir / "sessions"
     _proposed(ws_ctx, watch={"wake_no_step_share": 0.1})
     mandate = read_mandate(ws)
     store = open_jobstore(ws)

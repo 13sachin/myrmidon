@@ -11,6 +11,8 @@ approves with `/approve` in Hermes, the dialog in Pi, or `myrmidon approve` at a
 
 from __future__ import annotations
 
+import json
+import shlex
 from difflib import get_close_matches
 
 from pydantic import BaseModel, Field
@@ -34,6 +36,9 @@ from myrmidon.orchestration.protocol import (
     incoherent,
     unsupported_scan,
 )
+
+CEILING_QUESTION = "How many core-hours may this study book at most?"
+SYSTEM_QUESTION = "Which files are the system to simulate?"
 
 
 class MandateStatement(BaseModel):
@@ -277,26 +282,96 @@ def _pins_of(ws, spec: simulation.SimulationSpec | None, files: list[str]
             for p in dict.fromkeys(paths)]
 
 
-def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Observation:
+def answer_command(ws, mandate: mandates.Mandate) -> str:
+    """Revise the draft in place, keeping the terms and any extra system files it pins."""
+    args = ["myrmidon call mandate_write", "revise=true"]
+    if CEILING_QUESTION in mandate.questions:
+        args.append('ceiling_core_h="${CORE_HOURS:-null}"')
+    if SYSTEM_QUESTION in mandate.questions:
+        args.append('system_files="${SYSTEM_FILES:-[]}"')
+    elif mandate.system_pins:
+        automatic = {pin.path for pin in _pins_of(ws, read_protocol(ws), [])}
+        extra = [pin.path for pin in mandate.system_pins if pin.path not in automatic]
+        if extra:
+            args.append("system_files=" + shlex.quote(json.dumps(extra)))
+    # The CLI accepts repeated JSON lists. Each unset answer contributes its
+    # original question. Supplied replies go in the revision's existing reason.
+    reason = [shlex.quote(mandate.reason)] if mandate.reason else []
+    for index, question in enumerate(mandate.questions, 1):
+        if question in (CEILING_QUESTION, SYSTEM_QUESTION):
+            continue
+        answer = f'"${{ANSWER_{index}:-}}"'
+        pending = shlex.quote(json.dumps([question]))
+        args.append(f'questions="$(test -n {answer} || printf %s {pending})"')
+        label = shlex.quote((" " if reason else "") + question + " ")
+        reason.append(f'"$(test -z {answer} || printf %s {label} {answer})"')
+    if reason:
+        args.append("reason=" + "".join(reason))
+    return " ".join(args)
+
+
+def _protected_preview(ctx, mandate) -> str:
+    """Keep the recorded terms and findings visible when a dependency cannot be checked."""
+    from myrmidon.core.workspace import LEDGER_FILENAME
+    from myrmidon.orchestration.lab import _protected_records
+
+    protected = _protected_records(ctx)
+    if not protected:
+        return ""
+    hidden = {item.source for item in protected}
+    lines = [protected[0].subject]
+    if mandate is not None and mandates.MANDATE_FILE not in hidden:
+        lines.extend([mandate.question, f"Ceiling: {mandate.ceiling_core_h:g} core-h",
+                      *mandate.questions])
+        if LEDGER_FILENAME not in hidden:
+            review = mandates.proposal_review(ctx.workspace, mandate)
+            if reason := mandates.review_blocker(review, required=False):
+                lines.append(reason)
+    return "\n".join(lines)
+
+
+def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str | None = None
+             ) -> Observation:
     ws = ctx.workspace
     held = mandates.holding(ws)
     spent = _spent(ctx)
     spec = read_protocol(ws)
     comp = compiled(ctx, spec, mandate.locks)
+    approved = held is not None and held.digest == mandate.digest
     decided = [d for _, d in study_decisions(ws.ledger.events())]
-    return Observation(
-        ok=True, summary=summary, path=mandates.MANDATE_FILE, status=mandate.status,
+    text = mandates.render(mandate, spec, comp=comp, spent=spent, detail=True, decided=decided)
+    why = mandates.why_not_holding(ws)
+    standing = "approved" if approved else f"not approved: {why}"
+    obs = Observation(
+        ok=True, summary=summary or (
+            f"mandate revision {mandate.revision}, {standing}; {spent.used:g} core-h used, "
+            f"{spent.in_flight:g} in flight, of {mandate.ceiling_core_h:g}"),
+        path=mandates.MANDATE_FILE, status=mandate.status,
         digest=mandate.digest, revision=mandate.revision, questions=mandate.questions,
         estimate_core_h=comp.estimate_core_h, unpriced=list(comp.unpriced),
         stage_prices={name: p.model_dump() for name, p in comp.prices.items()},
         ceiling_core_h=mandate.ceiling_core_h, spent_core_h=spent.total,
         used_core_h=spent.used, in_flight_core_h=spent.in_flight,
-        approved=held is not None and held.digest == mandate.digest,
-        why_not=mandates.why_not_holding(ws),
+        approved=approved,
+        why_not=why,
         watch=mandates.watch_view(mandate),
         watch_defaults=mandate.recovery.watch is None,
-        text=mandates.render(mandate, spec, comp=comp, spent=spent, detail=True,
-                             decided=decided))
+        text=text)
+    if summary is not None:
+        if mandate.status == "ready":
+            decision = mandates.view(ws, mandate, comp, spent)
+            if decision["blocked"]:
+                return obs.presented(summary=decision["preview"])
+        return obs
+    if protected := _protected_preview(ctx, mandate):
+        return Observation(ok=True, summary=protected,
+                           recorded_fields={"summary": obs.summary, **obs.model_extra})
+    view = mandates.view(ws, mandate, comp, spent, detail=True, pad="  ")
+    standing = "approved" if approved else "not approved"
+    return obs.presented(
+        text=view["text"], summary=f"Mandate revision {mandate.revision} is {standing}. "
+        f"{spent.used:g} core-h used, {spent.in_flight:g} in flight, "
+        f"of {mandate.ceiling_core_h:g}.\n{view['preview']}")
 
 
 @recorded("mandate_write")
@@ -365,10 +440,10 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
     # the harness's own questions first: the model's cannot crowd them out
     questions = []
     if params.ceiling_core_h is None:
-        questions.append("How many core-hours may this study book at most?")
+        questions.append(CEILING_QUESTION)
     seeded = spec is not None and any(compiled_seed(s) for s in spec.stages)
     if not params.system_files and not (spec and spec.system.files) and not seeded:
-        questions.append("Which files are the system to simulate?")
+        questions.append(SYSTEM_QUESTION)
     asked, chemistry_findings = _questions(ctx, spec, locks)
     questions += [*asked, *params.questions]
     watch = existing.recovery.watch if existing is not None else None
@@ -441,10 +516,6 @@ def show_mandate(ctx: ToolContext, params: MandateShowRequest) -> Observation:
     if mandate is None:
         return refused([old]) if old is not None else failed(
             "MANDATE_ABSENT", "this study has no mandate", "mandate_write once the system is built")
-    obs = _observe(ctx, mandate, "")
-    obs.summary = (f"mandate revision {mandate.revision}, "
-                   + ("approved" if obs.approved else f"not approved: {obs.why_not}")
-                   + f"; {obs.used_core_h:g} core-h used, {obs.in_flight_core_h:g} in flight, "
-                   f"of {obs.ceiling_core_h:g}")
+    obs = _observe(ctx, mandate)
     obs.kind = "observe"
     return obs

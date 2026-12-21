@@ -494,3 +494,172 @@ def test_the_board_states_the_sandbox_its_sessions_ran_under(tmp_path, project, 
     board, ctx = _board(ws, root)
     assert (board.sandbox, board.session_sandboxes) == (ctx.config.sandbox.mode,
                                                          ["enforce", "off"])
+
+
+@pytest.mark.parametrize("source", ["sealed", "other", "other_sealed", "unreadable", "incomplete"])
+def test_protected_stop(ws_ctx, source):
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.orchestration.roles import Journal
+    from myrmidon.orchestration.study import render_status
+
+    ws = ws_ctx.workspace
+    path = ws.state_dir / "transcripts" / "lead.jsonl"
+    owner = ws
+    if source.startswith("other"):
+        owner = Workspace.create(ws.root.parent / "other", "other", origin=ws.origin)
+        path.parent.mkdir(exist_ok=True)
+        path.symlink_to(owner.root / path.relative_to(ws.root))
+    log = Journal(owner.root / path.relative_to(ws.root))
+    log.emit("phase", phase="needs_researcher", blocker="withheld observation")
+    if source.endswith("sealed"):
+        owner.restrict_access((str(log.path),), blinded=False)
+        read = REGISTRY.call("file_read", ws_ctx, {"path": str(path)})
+        assert not read.ok
+    if source == "unreadable":
+        path.write_text("{")
+    if source == "incomplete":
+        path.write_text(json.dumps({"kind": "review_stop"}))
+    board = REGISTRY.call("study_status", ws_ctx, {})
+    assert board.ok
+    assert "withheld observation" not in board.model_dump_json() + render_status(ws)
+    item, = board.console["attention"]
+    assert item["owner"] == "researcher" and not item["hint"] and "sealed" in item["subject"]
+
+
+@pytest.mark.parametrize("refresh", ["close", "write"])
+def test_status_preserves_pins(ws_ctx, refresh):
+    from myrmidon.core import mandate
+    from myrmidon.orchestration.conductor import Conductor, WorkflowResult
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+    from myrmidon.orchestration.roles import Journal
+    from myrmidon.orchestration.study import write_status
+
+    ws = ws_ctx.workspace
+    path = ws.root / "STATUS.md"
+    path.write_text("original")
+    receipt = write_mandate(ws_ctx, MandateStatement(
+        question="Relax", system_files=[path.name], ceiling_core_h=1))
+    held = mandate.read_mandate(ws)
+    assert receipt.status == "ready" and mandate.compute_digest(ws, held) == held.digest
+    if refresh == "close":
+        conductor = Conductor(ws_ctx, journal=Journal(ws.state_dir / "lead.jsonl"), bind=None)
+        conductor._closed(WorkflowResult(status="needs_researcher"))
+    else:
+        write_status(ws)
+    assert mandate.compute_digest(ws, held) == held.digest
+    assert path.read_text() == "original"
+
+
+@pytest.mark.parametrize("record", ["inbox.jsonl", "mandate.yaml"])
+def test_protected_question(ws_ctx, record):
+    from myrmidon.orchestration.continuation import CONTINUE, Inbox
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+    from myrmidon.orchestration.study import render_status
+
+    ws = ws_ctx.workspace
+    secret = "Which interval?"
+    if record == "inbox.jsonl":
+        Inbox(ws.root).ask("analysis", secret, [], [CONTINUE])
+    else:
+        write_mandate(ws_ctx, MandateStatement(question="Measure", questions=[secret]))
+    ws.restrict_access((record,), blinded=False)
+    board = study_board(ws_ctx, ws.root.parent)
+    assert secret not in board.model_dump_json() + render_status(ws)
+    item, = board.attention
+    assert item.owner == "researcher" and not item.hint and "sealed" in item.subject
+
+
+def test_status_preserves_recorded_artifacts(ws_ctx):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.study import write_status
+
+    ws = ws_ctx.workspace
+    path = ws.root / "STATUS.md"
+    path.write_text("original")
+    report = ArtifactRef.from_path(path, "report", ws.root)
+    ws.ledger.append(ProvenanceEvent(tool="study_report", ok=True, outputs=[report]))
+    write_status(ws)
+    assert path.read_text() == "original"
+
+
+def test_closed_workflow_keeps_protected_blocker_private(ws_ctx):
+    from myrmidon.orchestration.conductor import Conductor, WorkflowResult
+    from myrmidon.orchestration.roles import Journal
+
+    ws = ws_ctx.workspace
+    log = Journal(ws.state_dir / "transcripts" / "lead.jsonl")
+    log.emit("phase", phase="needs_researcher", blocker="withheld observation")
+    ws.restrict_access((str(log.path),), blinded=False)
+    conductor = Conductor(ws_ctx, journal=log, bind=None)
+    result = conductor._closed(WorkflowResult(status="needs_researcher",
+                                               blocker="withheld observation"))
+    assert "withheld observation" not in result.model_dump_json() + (
+        ws.root / "STATUS.md").read_text()
+
+
+def test_sealed_pin_does_not_disclose_a_change(ws_ctx):
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+
+    ws = ws_ctx.workspace
+    pin = ws.root / "system"
+    pin.write_text("original")
+    write_mandate(ws_ctx, MandateStatement(question="Relax", system_files=[pin.name],
+                                           ceiling_core_h=1))
+    ws.restrict_access((pin.name,), blinded=False)
+    before = study_card(ws.root, ws.root.parent)
+    pin.write_text("changed")
+    after = study_card(ws.root, ws.root.parent)
+    assert before.attention == after.attention and before.wait == after.wait
+    assert before.attention[0].kind == "sealed"
+
+
+def test_status_preserves_linked_pin(ws_ctx):
+    from myrmidon.core import mandate
+    from myrmidon.core.simulation import Pin
+    from myrmidon.orchestration.study import write_status
+
+    ws = ws_ctx.workspace
+    (ws.root / "system").write_text("original")
+    (ws.root / "STATUS.md").unlink(missing_ok=True)
+    (ws.root / "STATUS.md").symlink_to("system")
+    held = mandate.write_mandate(ws, mandate.Mandate(
+        question="Relax", system_pins=[Pin(path="STATUS.md", sha256="")],
+        status="ready", ceiling_core_h=1))
+    write_status(ws)
+    assert mandate.compute_digest(ws, held) == held.digest
+
+
+def test_review_does_not_depend_on_a_sealed_report(ws_ctx):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.report import review_snapshot
+    from myrmidon.orchestration.roles import Journal
+
+    ws = ws_ctx.workspace
+    path = ws.root / "report.md"
+    path.write_text("original")
+    report = ArtifactRef.from_path(path, "report", ws.root)
+    ws.ledger.append(ProvenanceEvent(tool="study_report", ok=True, outputs=[report]))
+    log = Journal(ws.state_dir / "transcripts" / "lead.jsonl")
+    log.emit("review_stop", checkpoint="post_analysis", reason="Review the data",
+             digest=review_snapshot(ws_ctx, "post_analysis")["digest"])
+    ws.restrict_access((path.name,), blinded=False)
+    before = study_card(ws.root, ws.root.parent)
+    path.write_text("changed")
+    after = study_card(ws.root, ws.root.parent)
+    assert before.attention == after.attention and before.attention[0].kind == "sealed"
+
+
+def test_stop_does_not_derive_a_command_from_a_sealed_store(ws_ctx):
+    from myrmidon.orchestration.roles import Journal
+
+    ws = ws_ctx.workspace
+    path = ws.state_dir / "jobs.sqlite"
+    _legacy_store(path)
+    log = Journal(ws.state_dir / "transcripts" / "lead.jsonl")
+    log.emit("phase", phase="needs_researcher", blocker="Select an interval")
+    ws.restrict_access((str(path),), blinded=False)
+    item, = study_card(ws.root, ws.root.parent).attention
+    assert item.kind == "sealed" and not item.hint

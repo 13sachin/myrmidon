@@ -97,6 +97,12 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
     comp = compiled(ctx, read_protocol(ws), mandate.locks) if mandate is not None else None
     view = mandates.view(ws, mandate, comp, spent, detail=detail,
                          concise=not (detail or as_json))
+    if show:
+        from myrmidon.orchestration.mandate import _protected_preview
+
+        if message := _protected_preview(ctx, mandate):
+            typer.echo(json.dumps({"preview": message, "text": message}) if as_json else message)
+            raise typer.Exit(1 if view["blocked"] else 0)
     if mandate is not None:
         from myrmidon.orchestration.spec import spec_view
 
@@ -105,6 +111,7 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
         typer.echo(f"✗ {view['blocked']}")
         raise typer.Exit(1)
     if show:
+        view["text"] = view["preview"] + "\n\n" + view["text"]
         typer.echo(json.dumps(view, indent=2) if as_json else view["text"])
         raise typer.Exit(1 if view["blocked"] else 0)
     if view["blocked"]:
@@ -172,9 +179,14 @@ def approve(
                    "a terminal — in the session, the approval dialog; outside it, another "
                    "terminal")
         raise typer.Exit(2)
-    _approve_mandate(loop_context(study, config, mock), digest=digest, show=show,
-                     as_json=as_json, yes=yes, via=via, approver=approver, detail=detail,
-                     accept_review=accept_review)
+    from contextlib import nullcontext
+
+    from myrmidon.orchestration.lab import _looking
+
+    with _looking() if show else nullcontext():
+        _approve_mandate(loop_context(study, config, mock), digest=digest, show=show,
+                         as_json=as_json, yes=yes, via=via, approver=approver, detail=detail,
+                         accept_review=accept_review)
 
 
 @app.command("allowance", rich_help_panel=PANEL_WORK)

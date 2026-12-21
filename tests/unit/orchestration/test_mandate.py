@@ -311,3 +311,35 @@ def test_a_mandate_renders_each_design_as_before(name):
 
     assert mandates.protocol_lines(spec, detail=True) == json.loads(
         (layouts / "expected.json").read_text())[name]["lines"]
+
+
+@pytest.mark.parametrize("answers,remaining", [
+    ({}, ["Which interval?", "Which selection, exactly?"]),
+    ({"ANSWER_1": "Last half"}, ["Which selection, exactly?"]),
+    ({"ANSWER_1": "Last half", "ANSWER_2": "Backbone"}, []),
+])
+def test_revision_retains_open_questions(ws_ctx, answers, remaining):
+    import json
+    import subprocess
+
+    from myrmidon.cli.cli_call import parse_assignments
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.orchestration.mandate import MandateStatement, answer_command, write_mandate
+
+    ws = ws_ctx.workspace
+    (ws.root / "system").write_text("coordinates")
+    written = write_mandate(ws_ctx, MandateStatement(
+        question="Measure motion", ceiling_core_h=1, system_files=["system"],
+        questions=["Which interval?", "Which selection, exactly?"]))
+    assert written.status == "needs_input"
+    command = answer_command(ws, read_mandate(ws))
+    capture = 'myrmidon() { printf "%s\\0" "$@"; }\n'
+    argv = subprocess.check_output(["sh", "-c", capture + command], env=answers).decode()
+    tool, name, *pairs = argv.rstrip("\0").split("\0")
+    assert (tool, name) == ("call", "mandate_write")
+    params = parse_assignments(pairs, MandateStatement)
+    revised = write_mandate(ws_ctx, MandateStatement(**params))
+    held = read_mandate(ws)
+    assert held.questions == remaining
+    assert revised.status == ("needs_input" if remaining else "ready")
+    assert all(value in json.dumps(held.reason) for value in answers.values())

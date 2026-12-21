@@ -43,7 +43,7 @@ interface ApprovalView {
   choices?: string[];
   ceiling_core_h: number;
   revision?: number;
-  blocked?: string;
+  preview: string;
   approved?: boolean;
   text: string;
 }
@@ -150,16 +150,13 @@ async function approveInChat(pi: ExtensionAPI, ctx: ExtensionContext): Promise<{
   }
   const shown = { status: answer.ok ? 0 : 1, stdout: answer.stdout ?? "", stderr: answer.stderr ?? answer.message ?? "" };
   if (shown.status !== 0) {
-    // the view names what blocks it; that, not the view, is the line the researcher reads
-    let blocks: string[] = [];
     try {
       const refused: ApprovalView = JSON.parse(shown.stdout);
-      blocks = [refused.blocked ?? ""].filter(Boolean);
+      if (refused.preview) return { approved: false, reason: refused.preview };
     } catch {
-      // not a view: the command's own words below say why
+      // The command can fail before it has a mandate to show.
     }
-    const why = blocks.length ? blocks.join("\n") : (shown.stdout + shown.stderr).trim();
-    return { approved: false, reason: `it cannot be approved as it stands: ${why}` };
+    return { approved: false, reason: (shown.stdout + shown.stderr).trim() };
   }
   let view: ApprovalView;
   try {
@@ -596,7 +593,7 @@ export default function (pi: ExtensionAPI) {
         pi.sendMessage({ customType: `${SERVER}.approval`, content: outcome.reason, display: true },
           { triggerTurn: true });
       } else {
-        ctx.ui.notify(outcome.reason.split("\n")[0], "warning");
+        ctx.ui.notify(outcome.reason, "warning");
       }
       refreshStatus(ctx, true);
     },

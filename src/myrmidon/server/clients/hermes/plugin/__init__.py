@@ -51,17 +51,10 @@ def _mandate_view(entry: dict, cwd: Path) -> tuple[dict | None, str]:
     """The mandate as the approval dialog reads it, or why it cannot be approved."""
     code, stdout, stderr = _show(entry, cwd)
     if code != 0:
-        # the view names what blocks it; that, not the view, is the line the researcher reads
-        blocks: list[str] = []
         try:
-            refused = json.loads(stdout)
-            blocks = [str(refused.get("blocked") or "")] + [
-                str(f.get("message", "")) for f in refused.get("findings", [])
-                if f.get("severity") == "block"]
-        except (ValueError, AttributeError, TypeError):
-            pass  # not a view: the command's own words say why
-        why = "\n".join(b for b in blocks if b) or (stdout + stderr).strip()
-        return None, f"it cannot be approved as it stands: {why}"
+            return None, json.loads(stdout)["preview"]
+        except (ValueError, KeyError, TypeError):
+            return None, (stdout + stderr).strip()
     try:
         view = json.loads(stdout)
     except ValueError:

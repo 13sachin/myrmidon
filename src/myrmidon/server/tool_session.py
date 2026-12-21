@@ -198,25 +198,28 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
         def call(self, name: str, arguments: dict):
             result = REGISTRY.call(name, session, arguments)
             if request.journal and (not result.ok or request.runner_info):
+                recorded = result.model_copy(update=result.recorded_fields)
                 details = {}
-                if not result.ok and result.error:
-                    names = result.error.argument_names or (
+                if not recorded.ok and recorded.error:
+                    error = recorded.error
+                    names = error.argument_names or (
                         sorted(arguments) if isinstance(arguments, dict) else [])
-                    details["refusal"] = {**result.error.model_dump(), "argument_names": names}
-                data = result.model_dump_json().encode()
+                    details["refusal"] = {**error.model_dump(), "argument_names": names}
+                data = recorded.model_dump_json().encode()
                 request.journal.emit("assignment_tool", assignment_id=request.assignment_id,
                                      name=name, ok=result.ok, provenance_id=result.provenance_id,
                                      result_sha256=hashlib.sha256(data).hexdigest(), **details)
             return result
 
-    def refuse(name, args, reason, code="ASSIGNMENT_SCOPE", **details):
+    def refuse(name, args, reason, code="ASSIGNMENT_SCOPE", *, shown=None, **details):
         suggestion = {
             "ASSIGNMENT_REVOKED": "Wait for a new assignment.",
             "PERSON_ONLY": "Ask the researcher to make this decision.",
         }.get(code, "Use a tool offered for your role on the assigned study.")
         finding = Precondition(id=code, message=reason, suggestion=suggestion,
                                details={**request.binding, **details})
-        return REGISTRY.refuse(name, session, args if isinstance(args, dict) else {}, finding)
+        return REGISTRY.refuse(name, session, args if isinstance(args, dict) else {}, finding,
+                               shown=shown)
 
     def full_schema(name):
         delivered.add(name)
@@ -264,13 +267,22 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             return refuse(name, args, "Use only the job assigned for this watch.")
         if name == "catalog_lookup" and args.get("kind") == "schema":
             try:
-                target = _SchemaLookup.model_validate(args).query
+                lookup = _SchemaLookup.model_validate(args)
             except ValidationError as exc:
                 error = ToolError.from_validation(exc)
                 return Observation(ok=False, summary=error.message, error=error,
                                    failure="invalid_params")
+            target = lookup.query
             if target not in offered:
-                return refuse(name, args, f"{target} is unavailable for this assignment.")
+                choices = sorted(offered)
+                example = next((choice for choice in choices if choice != name), name)
+                unknown = Precondition(
+                    id="UNKNOWN_TOOL", message=f"{target!r} is not an offered tool.",
+                    suggestion="Choose an offered tool from " + ", ".join(choices),
+                    details=request.binding,
+                ).with_call(lookup, kind=lookup.kind, query=example)
+                return refuse(name, args, f"{target} is unavailable for this assignment.",
+                              shown=unknown)
             return Observation(ok=True, record=False, summary=target,
                                tool_schema=full_schema(target))
         if request.role == "operator" and name in OPERATOR_STAGE_FIELDS:

@@ -763,8 +763,12 @@ def design_summary(spec: SimulationSpec | None, pad: str = "") -> tuple[list[str
     return owner.design_lines(spec, pad) if owner and owner.design_lines else ([], [])
 
 
+# The terminal aligns the details under the first line of each section.
+_SECTION_PAD = " " * 14
+
+
 def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
-                   pad: str = " " * 14, concise: bool = False) -> list[str]:
+                   pad: str = _SECTION_PAD, concise: bool = False) -> list[str]:
     """The protocol as the approval shows it: the system and its parts, how the energy is
     computed, the stages in physical words with their prices, the observables with what
     their stages write for them (``comp``: what the compile said of them; the atoms a
@@ -856,7 +860,8 @@ def _watch_lines(mandate: Mandate, pad: str) -> list[str]:
 
 
 def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, spent=None,
-           detail: bool = False, decided: list | None = None, concise: bool = False) -> str:
+           detail: bool = False, decided: list | None = None, concise: bool = False,
+           pad: str = _SECTION_PAD) -> str:
     """The mandate as the researcher reads it: the question; the GUARDRAILS the approval signs
     — the ceiling against the protocol's estimate and what the study's jobs used and hold in
     flight (``spent``), the pinned system, the locks in the researcher's words —; the PROTOCOL
@@ -870,7 +875,6 @@ def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, s
     the protocol and the decisions as ``protocol_lines`` and ``decision_lines`` give them
     concise, the revision's reason as its first sentence, and how to read the rest; every
     other rendering (a report's, a client's, the model's) is whole."""
-    pad = " " * 14
     lines = [f"QUESTION      {mandate.question}", "",
              f"GUARDRAILS    {cost_words(mandate, comp, spent)}."]
     for name, basis in (getattr(comp, "priced", {}) or {}).items():
@@ -994,7 +998,7 @@ def review_blocker(review: dict | None, required: bool) -> str:
         return ""
     return (f"the proposal's review asks for changes ({latest['decision']}): "
             + "; ".join(latest["findings"] or ["no finding stated"])
-            + ". Revise the spec, or proceed past them: approve --accept-review REASON")
+            + ". The researcher can revise the proposal or accept the findings with a reason.")
 
 
 def over_ceiling(estimate_core_h: float, ceiling_core_h: float) -> str:
@@ -1006,8 +1010,23 @@ def over_ceiling(estimate_core_h: float, ceiling_core_h: float) -> str:
             f"{ceiling_core_h:g} core-h: raise the ceiling or shorten the study")
 
 
+def _approval_preview(blocked: str, estimate: float) -> str:
+    """Explain the approval decision and the minimum for the priced bookings alone."""
+    decision = (f"The mandate cannot be approved because {blocked}" if blocked else
+                "The mandate can be approved.")
+    if not estimate:
+        return decision
+    if not blocked:
+        decision += " The estimate fits the ceiling."
+    return (f"{decision}\nThe minimum ceiling for these bookings is {estimate} core-h. "
+            "Set ceiling_core_h with mandate_write.\n"
+            "The estimate is the sum of each priced stage's booking "
+            "(booked cores × requested walltime at the partition rate, including whole nodes "
+            "where required). It is not expected consumption.")
+
+
 def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = False,
-         concise: bool = False) -> dict:
+         concise: bool = False, pad: str = _SECTION_PAD) -> dict:
     """What an approval surface shows and checks: the rendering (the researcher's, or with
     ``detail`` the model's and an auditor's; ``concise``, a person's screen), the numbers,
     the digest, and what keeps it from being approved now ("" when nothing does)."""
@@ -1026,11 +1045,15 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
     decided = [d for _, d in study_decisions(ws.ledger.events())]
     spec = read_protocol(ws)
     estimate = comp.estimate_core_h if comp is not None else 0.0
-    blocked = blocked or over_ceiling(estimate, mandate.ceiling_core_h)
-    # a study built from a spec is approved on its proposal's review
+    # The first blocker still decides approval. Show the remaining work in the
+    # same order, including a required review of a study built from a spec.
     review = proposal_review(ws, mandate)
-    blocked = blocked or review_blocker(review, any(
-        pin.path.startswith(SPEC_PINS) for pin in mandate.system_pins))
+    required = any(pin.path.startswith(SPEC_PINS) for pin in mandate.system_pins)
+    blockers = {key: reason for key, reason in (
+        ("mandate", blocked),
+        ("ceiling", over_ceiling(estimate, mandate.ceiling_core_h)),
+        ("review", review_blocker(review, required))) if reason}
+    blocked = next(iter(blockers.values()), "")
     reviewed = [] if review is None else [
         "", f"REVIEW        {review['decision']} (event {review['event']})",
         *(f"  - {finding}" for finding in review["findings"]),
@@ -1043,8 +1066,10 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         "kind": "mandate",
         "study": str(ws.root),
         "question": mandate.question,
+        "blockers": blockers,
+        "preview": _approval_preview(". ".join(blockers.values()), estimate) if comp else "",
         "text": render(mandate, spec, comp=comp, spent=spent, detail=detail,
-                       decided=decided, concise=concise)
+                       decided=decided, concise=concise, pad=pad)
         + "\n".join(reviewed),
         "watch": watch_view(mandate),
         "digest": mandate.digest,

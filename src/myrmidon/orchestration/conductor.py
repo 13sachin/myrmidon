@@ -26,7 +26,7 @@ from myrmidon.core.simulation import CriteriaSet, read_protocol
 from myrmidon.core.studies import record_decision
 from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
-from myrmidon.core.workspace import PROTOCOL_FILE
+from myrmidon.core.workspace import INBOX_FILENAME, PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.execution import jobs
 from myrmidon.execution.jobstore import open_jobstore
@@ -39,10 +39,14 @@ from myrmidon.orchestration.continuation import (
 )
 from myrmidon.orchestration.lab import (
     HANDOFF_LINE,
+    RECORDED_RESUME,
+    AttentionItem,
+    _resume_command,
     handoff,
     one_line,
     situation,
     stage_end_text,
+    study_attention,
 )
 from myrmidon.orchestration.mandate import write_mandate
 from myrmidon.orchestration.prompts import (
@@ -435,6 +439,8 @@ class WorkflowResult(BaseModel):
     live_job_ids: list[str] = Field(default_factory=list)
     execution_digest: dict = Field(default_factory=dict)
     awaits_approval: bool = False
+    attention: list[AttentionItem] = Field(default_factory=list)
+    status_error: str = ""
     workspace: str = ""
     #: whether the protocol stated a guided design when the workflow last read it
     #: (``review_snapshot``): a study that states none is neither approved nor completed
@@ -1161,10 +1167,10 @@ class Conductor:
         session's ``max_tokens`` less what every role's recorded sessions have spent."""
         limit = self.ctx.config.session.max_tokens
         used = self._spent()
-        return max(0, limit - used), (
-            f"the study's token ceiling is reached ({used} of {limit} model tokens, all roles "
-            "and resumes): raise [session] max_tokens in the project config, then `myrmidon "
-            "workflow --resume` carries the study on from where it stopped")
+        reason = (f"the study's token ceiling is reached ({used} of {limit} model tokens, "
+                  "all roles and resumes): raise [session] max_tokens in the project config")
+        command = _resume_command(self.ctx.workspace, self.ctx.backend)
+        return max(0, limit - used), reason + (f", then `{command}`" if command else "")
 
     def _episode_budget(self) -> int:
         """The tokens one episode may take, each counted once; what its calls are billed
@@ -1267,7 +1273,7 @@ class Conductor:
             nonlocal instructions
             left, reached = self._allowance()
             if not left:
-                blocked(reached)
+                blocked(reached, ceiling=True)
                 return None
             if capped():
                 return None
@@ -1296,7 +1302,7 @@ class Conductor:
                     blocked(reply.reason)
                 return None
             if reply.stop == StopReason.TOKEN_CEILING:
-                blocked(self._allowance()[1])
+                blocked(self._allowance()[1], ceiling=True)
             elif reply.outcome == "limit":
                 # Committed work stays in the study. The next request starts a new session.
                 self._lead_limit(phase, reply)
@@ -1324,9 +1330,11 @@ class Conductor:
             result.execution_digest = self._digest()
             return json.dumps(digest_summary(result.execution_digest), default=str)
 
-        def blocked(reason):
+        def blocked(reason, *, ceiling=False):
             result.status, result.blocker = "needs_researcher", reason
             digest()
+            if ceiling:
+                reason = reason.partition(", then `")[0] + RECORDED_RESUME
             phase("needs_researcher", blocker=reason, live_job_ids=result.live_job_ids)
             return self._closed(result)
 
@@ -1533,7 +1541,7 @@ class Conductor:
                     continue
                 if work.status == "needs_lead":
                     if not self._allowance()[0]:  # the lead's turn waits for the ceiling
-                        blocked(self._allowance()[1])
+                        blocked(self._allowance()[1], ceiling=True)
                         return False
                     if capped():
                         return False
@@ -1600,7 +1608,7 @@ class Conductor:
                     return False
                 left, reached = self._allowance()
                 if not left:
-                    blocked(reached)
+                    blocked(reached, ceiling=True)
                     return False
                 approval = proposal["approval"]
                 submission = work.submission
@@ -1928,4 +1936,21 @@ class Conductor:
             result.workspace = str(self.ctx.workspace.root)
             if result.status == "completed":
                 result.execution_digest = self._digest()
+            # A verdict or a limit can end the workflow after its last tool call.
+            from myrmidon.engines.facts import engine_environment
+            from myrmidon.orchestration.study import write_status
+
+            try:
+                result.attention = study_attention(self.ctx.workspace, journal=self.journal.path,
+                                                   ctx=self.ctx)
+                for item in result.attention:
+                    if (result.blocker and item.kind == "sealed" and not item.limits_evidence
+                            and item.source != INBOX_FILENAME):
+                        result.blocker = item.subject
+                environment = engine_environment(self.ctx.engines)
+                write_status(self.ctx.workspace, compute=self.ctx.config.compute,
+                             attention=result.attention, environment=environment.value,
+                             environment_findings=environment.findings("engine environment"))
+            except Exception as exc:
+                result.status_error = str(exc)
         return result
