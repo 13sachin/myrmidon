@@ -65,7 +65,6 @@ class SessionPolicy:
     write: tuple[Path, ...] = ()
     temp: Path | None = None
     logins: tuple[Path, ...] = field(default_factory=login_files)
-    study_only: bool = False
 
     @classmethod
     def of(cls, ctx) -> SessionPolicy:
@@ -97,8 +96,6 @@ class SessionPolicy:
         """Authorize a recorded path exactly as pinned, without searching by basename."""
         try:
             target = authorize(self, self.study / path, "read", named=path)
-            if self.study_only and not target.is_relative_to(self.study):
-                raise ValueError("The recorded dependency is outside the study.")
             require_unsealed(self, target)
         except Refused as exc:
             # A dependency came from a record. Even its name can be protected.

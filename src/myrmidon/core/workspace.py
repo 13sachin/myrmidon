@@ -181,17 +181,11 @@ class Workspace:
         return d
 
     def supplied_input(self, path: str) -> bool:
-        """Mark a named starting input at the study root or in its input stage.
+        """A consumed input can start a trace only if no earlier call wrote it.
 
-        Generated stages can contain unlisted intermediates. Their consumption
-        never establishes a starting file, even without a recorded writer.
+        The reader verifies the operation's input record or mandate pin and digest.
         """
-        source = (self.root / path).resolve()
-        folder = source.parent
-        stage = STAGE_RE.fullmatch(folder.name)
-        entry = folder == self.root or (folder.parent == self.root and stage is not None
-                                        and stage[2] == "input")
-        return entry and self.ledger.last_output(self.relpath(source)) is None
+        return self.ledger.last_output(self.relpath(self.root / path)) is None
 
     def stages(self) -> list[str]:
         found = [(int(m.group(1)), child.name) for child in self.root.iterdir()

@@ -1139,7 +1139,6 @@ def _run_build(ws, policy, name: str, evidence: list[dict], *, snapshot=None, ma
 
 def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     """Follow the named output through its recorded producers to the first gap."""
-    from dataclasses import replace
     from itertools import takewhile
 
     from myrmidon.analysis.snapshots import select_snapshots
@@ -1160,7 +1159,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
         return failed("INVALID_PARAMS", "give an atom with a run or with an event and output",
                       hint=ATOM_NAMES)
     ws = ctx.workspace
-    policy = replace(SessionPolicy.of(ctx), study_only=True)
+    policy = SessionPolicy.of(ctx)
     policy.artifact(str(ws.ledger.path))
     evidence = []
 
@@ -1174,6 +1173,27 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
         if not evidence:
             evidence.append(dict(event=request.event, operation=query_ledger.step.name))
         return answer("unknown", reason=reason)
+
+    def pinned_input(path, digest):
+        """Match both the file and its bytes, including project-relative pins."""
+        from myrmidon.core.mandate import read_mandate
+        from myrmidon.core.workspace import MANDATE_FILE
+
+        policy.artifact(MANDATE_FILE)
+        mandate = read_mandate(ws)
+        if not mandate or not path or not digest:
+            return None
+        target = policy.artifact(path)
+        return next((pin for pin in mandate.system_pins if pin.sha256 == digest
+                     and ws.resolve(pin.path).resolve() == target), None)
+
+    def recorded_input(event, parent):
+        """A map can witness rows, but cannot by itself establish an input."""
+        source = parent.source
+        if source in event.inputs:
+            return True
+        return (parent.supplied and not parent.source_event
+                and pinned_input(source.path, source.sha256) is not None)
 
     def supplied(source, rows):
         if not topology or any(sha256_cached(policy.artifact(a.path)) != a.sha256
@@ -1212,13 +1232,16 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 return unknown("The output digest differs from the recorded digest.")
             hop["sha256"] = output.sha256
             if layout.get("relation") == "preserves":
+                name, sha = layout.get("source"), layout.get("source_sha256")
                 source = next((a for a in event.inputs if a.role == "structure"
-                               and a.path == layout.get("source")
-                               and a.sha256 == layout.get("source_sha256")), None)
-                if source is None or sha256_cached(policy.artifact(source.path)) != source.sha256:
+                               and a.path == name and a.sha256 == sha), None)
+                starting = layout.get("supplied") and isinstance(atom, list)
+                if source is None and starting:
+                    source = pinned_input(name, sha)
+                if source is None or sha256_cached(policy.artifact(name)) != source.sha256:
                     return unknown("The preserved input or its digest could not be verified.")
-                hop["source"] = name = source.path
-                if layout.get("supplied") and isinstance(atom, list):
+                hop["source"] = name
+                if starting:
                     return supplied(source, atom)
                 parent = ws.ledger.producer(source, before=event.event_id)
                 event = ws.ledger.get(parent) if parent else None
@@ -1258,7 +1281,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 atom = [source]
                 continue
             if event.tool == select_structure.step.name:
-                if mapping.source not in event.inputs:
+                if not recorded_input(event, mapping):
                     return unknown("The selection source is missing from the recorded inputs.")
                 before = policy.artifact(mapping.source.path)
                 if sha256_cached(before) != mapping.source.sha256:
@@ -1337,7 +1360,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             parent = block.parent if block and block.parent else mapping
             source = parent.source
             internal = parent.source_event == event.event_id
-            if source not in (event.outputs if internal else event.inputs):
+            if not (source in event.outputs if internal else recorded_input(event, parent)):
                 return unknown("The map source is missing from the recorded artifacts.")
             if sha256_cached(policy.artifact(source.path)) != source.sha256:
                 return unknown("The source digest has changed.")

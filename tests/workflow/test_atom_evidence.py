@@ -1,9 +1,11 @@
 """Atom evidence must leave the prepared system, reuse and pricing unchanged."""
 
+import json
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from tests.workflow import test_atom_witness as witness
 
 from myrmidon.core.manifest import manifest_location, read_manifest, write_atomically
@@ -93,16 +95,82 @@ def test_map_reads(ws_ctx, monkeypatch):
     assert reads == dict.fromkeys(maps, 1)
 
 
-def test_project_input(ws_ctx):
-    source = Path.cwd() / "outside.mol2"
+def _drop_input(ws, event_id, digest):
+    events = [json.loads(line) for line in ws.ledger.path.read_text().splitlines()]
+    event = next(e for e in events if e["event_id"] == event_id)
+    assert any(a["sha256"] == digest for a in event["inputs"])
+    event["inputs"] = [a for a in event["inputs"] if a["sha256"] != digest]
+    ws.ledger.path.write_text("".join(json.dumps(e) + "\n" for e in events))
+
+
+def test_pinned_box_input(ws_ctx):
+    from myrmidon.core.mandate import Mandate, write_mandate
+    from myrmidon.core.simulation import Pin
+
+    made, _, output = witness._water_replay(ws_ctx, combined=False, ionize=True)
+    ws = ws_ctx.workspace
+    box = next(e for e in ws.ledger.events() if e.tool == "gmx_editconf")
+    source = next(a for a in box.inputs if a.role == "structure")
+    pin = Pin(path=source.path, sha256=source.sha256)
+    write_mandate(ws, Mandate(question="Trace the boxed solute", system_pins=[pin]))
+    _drop_input(ws, box.event_id, source.sha256)
+    witness._supplied(witness._reopen(ws_ctx), made, output, "ACT#1 C1", ws.resolve(source.path), 1)
+
+
+@pytest.mark.parametrize(("location", "record", "expected"), [
+    ("project", "both", "exact"),
+    ("project", "mandate", "exact"),
+    ("project", "ledger", "exact"),
+    ("study", "ledger", "exact"),
+    ("project", "other_pin", "unknown"),
+    ("project", "neither", "unknown"),
+    ("study", "neither", "unknown"),
+    ("project", "changed", "unknown"),
+    ("project", "sealed", "FILE_SEALED"),
+    ("project", "foreign", "ACCESS_OUTSIDE_SESSION"),
+])
+def test_project_input(ws_ctx, location, record, expected):
+    from myrmidon.core.mandate import Mandate, write_mandate
+    from myrmidon.core.simulation import Pin
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.core.workspace import Workspace
+
+    ws = ws_ctx.workspace
+    base = Path.cwd() if location == "project" else ws.root
+    source = base / "inputs" / "start.mol2"
+    source.parent.mkdir()
     source.write_bytes((witness.INPUT / "acetone.mol2").read_bytes())
-    made = witness._parameterize(ws_ctx, str(source))
-    answer = witness._call(witness._reopen(ws_ctx), "study_ledger", what="atom_origin",
-                           event=made.provenance_id, output=witness._structure(made),
-                           atom="LIG#1 C1")
-    assert answer.status == "unknown"
-    assert str(source) not in answer.model_dump_json()
-    assert witness._sha(source) not in answer.model_dump_json()
+    digest = witness._sha(source)
+    if record not in {"ledger", "neither"}:
+        pinned = source
+        if record == "other_pin":
+            pinned = source.with_name("another.mol2")
+            pinned.write_bytes(source.read_bytes())
+        pin = Pin(path=str(pinned.relative_to(base)), sha256=digest)
+        write_mandate(ws, Mandate(question="Trace the starting structure", system_pins=[pin]))
+    made = witness._parameterize(ws_ctx, "inputs/start.mol2")
+    if record in {"mandate", "neither", "other_pin"}:
+        # Keep the hashed map and the request, drop only the operation's input record.
+        _drop_input(ws, made.provenance_id, digest)
+    again = witness._reopen(ws_ctx)
+    if record == "changed":
+        source.write_text(source.read_text() + "\n")
+    elif record == "sealed":
+        ws.restrict_access((str(source),), blinded=False)
+    elif record == "foreign":
+        other = Workspace.create(ws.root.parent / "other", "other", origin=ws.root.parent)
+        source.rename(other.root / source.name)
+        source.symlink_to(other.root / source.name)
+    answer = REGISTRY.call("study_ledger", again, dict(
+        what="atom_origin", event=made.provenance_id, output=witness._structure(made),
+        atom="LIG#1 C1"))
+    assert (answer.status if answer.ok else answer.error.code) == expected
+    if expected == "exact":
+        assert answer.origins == [dict(supplied=True, sha256=digest, row=3)]
+    else:
+        assert not getattr(answer, "origins", [])
+        assert source.name not in answer.model_dump_json()
+        assert digest not in answer.model_dump_json()
 
 
 def test_staged_include(ws_ctx):
