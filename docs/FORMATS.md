@@ -209,7 +209,11 @@ resolve ambiguity or fill a gap if the input graph or search is incomplete.
 A rigid fit has a position map only when the ordered heavy atoms retain their
 unique names, serials and elements through fitting. The writer applies that
 transform to all candidate rows in their original order. A fit alone supplies
-no parameters. Each such map has its own output label in the file name.
+no parameters. Each fitted candidate and each rigid decoy has its own map
+labelled by output name. The assessment records each move and fitted transform.
+Its fitted file's path and hash identify the target of an in-order range from
+the original candidate, including its hydrogens. Neither a missing map nor a
+changed fitted file invalidates a sibling's range.
 
 **An approval** is an event with `tool` `mandate_approve` (above, under the mandate).
 

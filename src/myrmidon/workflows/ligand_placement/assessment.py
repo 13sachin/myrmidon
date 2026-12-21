@@ -488,18 +488,23 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     products = {n: ArtifactRef.from_path(p, "structure", root=ws.root)
                 for n, p in fitted.items()}
     maps = []
-    for name in names:
+    # Each rigid move acts on the candidate array without reindexing it.
+    # The fit of a decoy does not read the fitted candidate or any sibling.
+    parents = {n: (ws.ledger.producer(ref), ws.ledger.last_output(ref.path) is None)
+               for n, ref in sources.items()}
+    for name in products:
         if not placed[name]["verified_order"]:
             continue
-        atom_names, _, _, resnames = read[name]
-        source = sources[name]
+        candidate = made[name][0] if name in made else name
+        atom_names, _, _, resnames = read[candidate]
+        source = sources[candidate]
+        producer, supplied = parents[candidate]
         count = len(atom_names)
         target = MappedAtoms(target=products[name], parameters=[], ranges=[
             AtomRange(source_start=1, target_start=1, count=count)])
         mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(),
                               source=source, source_atoms=count,
-                              source_event=ws.ledger.producer(source),
-                              supplied=ws.ledger.last_output(source.path) is None,
+                              source_event=producer, supplied=supplied,
                               molecule=resnames[0], atom_names=atom_names, targets=[target])
         try:
             maps.append(mapping.write(fitted_dir, ws.root, label=name))

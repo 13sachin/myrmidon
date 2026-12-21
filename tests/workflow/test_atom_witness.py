@@ -719,12 +719,10 @@ def _decoys(ctx, monkeypatch, *, broken=False, real=False):
 
 
 @pytest.mark.parametrize("broken", [False, True], ids=["both", "one-gap"])
-@pytest.mark.xfail(strict=True, reason="Step 6: decoy origins are missing")
 def test_step6_decoys(ws_ctx, monkeypatch, broken):
     _decoys(ws_ctx, monkeypatch, broken=broken)
 
 
-@pytest.mark.xfail(strict=True, reason="Step 6: real fitted decoy origins are missing")
 def test_step6_real_decoys(ws_ctx, discovered, monkeypatch):
     _real_protein(ws_ctx, discovered)
     _real(ws_ctx, discovered, "chimerax")

@@ -374,3 +374,21 @@ def test_fitted_candidate_origins(ws_ctx, monkeypatch):
     event = ws_ctx.workspace.ledger.get(made.provenance_id)
     _mapping(again, made, output).unlink()
     assert _reused(again.workspace, event.tool, event.params) is not None
+
+
+def test_decoy_lost_map(ws_ctx, monkeypatch):
+    """Deleting one transform's evidence does not erase its sibling's source."""
+    from tests.workflow import test_atom_witness as witness
+
+    pose, made, record = witness._assessment(ws_ctx, monkeypatch)
+    paths = [record["placement"]["fitted"][name]["path"]
+             for name, move in record["decoys"]["of"].items() if move["candidate"] == "b"]
+    _mapping(ws_ctx, made, paths[0]).unlink()
+    again = witness._reopen(ws_ctx)
+    stages._unknown(witness._aspect(again, made, paths[0], "LIG#1 C1", "position"),
+                    "ligand_placement_assessment")
+    answer = witness._aspect(again, made, paths[1], "LIG#1 C1", "position")
+    stages._exact(again, answer, {"sha256": witness._sha(pose), "row": 4, "serial": 84},
+                  made.provenance_id)
+    stages._unknown(witness._aspect(again, made, paths[1], "LIG#1 C1", "parameter"),
+                    "ligand_placement_assessment")
