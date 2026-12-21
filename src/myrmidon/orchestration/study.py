@@ -313,7 +313,7 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
 
     if attention is None:
         attention = study_attention(ws)
-    if attention and attention[0].hides_study:
+    if any(i.limits_evidence for i in attention):
         return render_attention(attention)
     ledger = LedgerView.read(ws)
     view = view if view is not None else position(ws, ledger)
@@ -408,7 +408,7 @@ def write_status(ws: Workspace, *, attention=None, ctx=None, **kwargs) -> None:
     target = ws.root / "STATUS.md"
     if attention is None:
         attention = study_attention(ws, ctx=ctx)
-    if attention and attention[0].hides_study:
+    if any(i.limits_evidence for i in attention):
         return
     mandate, spec = read_mandate(ws), read_protocol(ws)
     pins = list(mandate.system_pins) if mandate else []

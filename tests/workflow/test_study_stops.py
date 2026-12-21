@@ -132,3 +132,73 @@ def test_mandate_previews_hide_sealed_questions(ws_ctx, cli_env):
     assert obs.ok and shown.exit_code == 1
     for text in (shown.output, obs.model_dump_json()):
         assert "Which interval?" not in text and "sealed" in text and "researcher" in text
+
+
+@pytest.mark.parametrize("ceiling", [0.001, 1])
+def test_project_inputs_in_approval_views(study, cli_env, ceiling):
+    from pathlib import Path
+
+    from tests.workflow.test_agent_native import command
+
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+
+    ctx, files, _ = study
+    ws = ctx.workspace
+    proposal = recorded.proposal(files, 500)
+    proposal.pop("workflow")
+    assert write_study(ctx, proposal).ok
+    extra = Path(ws.origin) / "reference.dat"
+    extra.write_text("reference coordinates")
+    written = write_mandate(ctx, MandateStatement(
+        question=recorded.QUESTION, system_files=[str(extra)], ceiling_core_h=ceiling))
+    assert written.ok and written.estimate_core_h == 0.168
+    status = command("status", "--study", str(ws.root))
+    attention = command("attention")
+    preview = command("approve", "--show", "--study", str(ws.root))
+    assert status.exit_code == attention.exit_code == 0
+    assert preview.exit_code == int(ceiling < written.estimate_core_h)
+    for result in (status, attention, preview):
+        text = " ".join(result.output.split())
+        assert "sealed" not in text
+        assert (recorded.QUESTION if result is preview else ws.root.name) in text
+        if ceiling < written.estimate_core_h:
+            assert "cannot be approved" in text
+            assert "0.168 core-h is more than the ceiling of 0.001 core-h" in text
+            assert "minimum ceiling for these bookings is 0.168 core-h" in text
+        elif result is preview:
+            assert "can be approved" in text
+        else:
+            assert f"myrmidon approve --study {ws.root}" in text
+
+
+def test_sealed_input_keeps_independent_questions(ws_ctx, cli_env):
+    from tests.workflow.test_agent_native import command
+
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.orchestration.conductor import Conductor, WorkflowResult
+    from myrmidon.orchestration.continuation import CONTINUE, Inbox
+    from myrmidon.orchestration.lab import study_board
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+    from myrmidon.orchestration.roles import Journal
+
+    ws = ws_ctx.workspace
+    (ws.root / "system").write_text("coordinates")
+    write_mandate(ws_ctx, MandateStatement(question="Relax", system_files=["system"],
+                                           questions=["Which temperature?"]))
+    Inbox(ws.root).ask("analysis", "Which interval?", [], [CONTINUE])
+    ws.restrict_access(("system",), blinded=False)
+    log = Journal(ws.state_dir / "transcripts" / "lead.jsonl")
+    log.emit("phase", phase="needs_researcher", blocker="Select a run")
+    conductor = Conductor(ws_ctx, journal=log, bind=None)
+    result = conductor._closed(WorkflowResult(status="needs_researcher", blocker="Select a run"))
+    board = study_board(ws_ctx, ws.root.parent)
+    assert board.question == "Relax"
+    assert {"inbox", "mandate"} <= {item.kind for item in board.attention}
+    assert "Which temperature?" in board.model_dump_json()
+    assert "Which interval?" in board.model_dump_json()
+    assert result.blocker == "Select a run"
+    shown = command("approve", "--show", "--study", str(ws.root))
+    obs = REGISTRY.call("mandate_show", ws_ctx, {})
+    for text in (shown.output, obs.summary):
+        assert "Which temperature?" in text
+        assert "coordinates" not in text

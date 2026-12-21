@@ -1939,9 +1939,10 @@ class Conductor:
             try:
                 result.attention = study_attention(self.ctx.workspace, journal=self.journal.path,
                                                    ctx=self.ctx)
-                if result.blocker and any(i.kind == "sealed" and i.source != INBOX_FILENAME
-                                          for i in result.attention):
-                    result.blocker = result.attention[0].subject
+                for item in result.attention:
+                    if (result.blocker and item.kind == "sealed" and not item.limits_evidence
+                            and item.source != INBOX_FILENAME):
+                        result.blocker = item.subject
                 environment = engine_environment(self.ctx.engines)
                 write_status(self.ctx.workspace, compute=self.ctx.config.compute,
                              attention=result.attention, environment=environment.value,

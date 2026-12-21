@@ -310,6 +310,26 @@ def answer_command(ws, mandate: mandates.Mandate) -> str:
     return " ".join(args)
 
 
+def _protected_preview(ctx, mandate) -> str:
+    """Keep the recorded terms and findings visible when a dependency cannot be checked."""
+    from myrmidon.core.workspace import LEDGER_FILENAME
+    from myrmidon.orchestration.lab import _protected_records
+
+    protected = _protected_records(ctx)
+    if not protected:
+        return ""
+    hidden = {item.source for item in protected}
+    lines = [protected[0].subject]
+    if mandate is not None and mandates.MANDATE_FILE not in hidden:
+        lines.extend([mandate.question, f"Ceiling: {mandate.ceiling_core_h:g} core-h",
+                      *mandate.questions])
+        if LEDGER_FILENAME not in hidden:
+            review = mandates.proposal_review(ctx.workspace, mandate)
+            if reason := mandates.review_blocker(review, required=False):
+                lines.append(reason)
+    return "\n".join(lines)
+
+
 def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str | None = None
              ) -> Observation:
     ws = ctx.workspace
@@ -343,10 +363,8 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str | None = 
             if decision["blocked"]:
                 return obs.presented(summary=decision["preview"])
         return obs
-    from myrmidon.orchestration.lab import _protected_records
-
-    if protected := _protected_records(ws):
-        return Observation(ok=True, summary=protected[0].subject,
+    if protected := _protected_preview(ctx, mandate):
+        return Observation(ok=True, summary=protected,
                            recorded_fields={"summary": obs.summary, **obs.model_extra})
     view = mandates.view(ws, mandate, comp, spent, detail=True, pad="  ")
     standing = "approved" if approved else "not approved"

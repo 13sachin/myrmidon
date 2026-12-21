@@ -52,8 +52,10 @@ COLLECTED = "collected, unmeasured"
 #: What waits on a person, in the order a study's items are listed.
 AttentionKind = Literal["sealed", "mandate", "review", "limit", "workflow", "approval", "inbox"]
 KINDS = get_args(AttentionKind)
-_SHARED_RECORDS = (PROTOCOL_FILE, LEDGER_FILENAME, f"{STATE_DIRNAME}/{JOBSTORE_FILENAME}",
-                   MANDATE_FILE)
+_JOBS = f"{STATE_DIRNAME}/{JOBSTORE_FILENAME}"
+_INPUTS = "pinned inputs"
+_REPORT = "report evidence"
+_SHARED_RECORDS = (PROTOCOL_FILE, LEDGER_FILENAME, _JOBS, MANDATE_FILE)
 
 
 class AttentionItem(BaseModel):
@@ -70,8 +72,8 @@ class AttentionItem(BaseModel):
     hint: str
 
     @property
-    def hides_study(self) -> bool:
-        return self.kind == "sealed" and self.source in _SHARED_RECORDS
+    def limits_evidence(self) -> bool:
+        return self.kind == "sealed" and self.source in (*_SHARED_RECORDS, _INPUTS, _REPORT)
 
 
 class JobLook(BaseModel):
@@ -167,49 +169,49 @@ def _stored_jobs(ws: Workspace) -> list | None:
         return None
 
 
-def _record_path(ws: Workspace, path: Path) -> Path:
-    """A stop must belong to this study even if the session can read its siblings."""
-    policy = SessionPolicy.of(ToolContext(workspace=ws))
-    target = policy.artifact(str(path))
-    if not target.is_relative_to(ws.root):
-        raise PermissionError
-    return target
-
-
 def _sealed(ws: Workspace, path: str, source: str) -> AttentionItem:
     return AttentionItem(study=path or ws.root.name, name=ws.root.name, kind="sealed",
                          subject="A stop awaits the researcher. Its detail is sealed.",
                          source=source, owner="researcher", since=None, hint="")
 
 
-def _protected_records(ws: Workspace, path: str = "") -> list[AttentionItem]:
-    """The records shared by the mandate, workflow and the rest of the study board."""
+def _protected_records(ctx: ToolContext, path: str = "", *, review=False) -> list[AttentionItem]:
+    """Check each source independently. A pinned input uses the caller's file-read policy."""
     from myrmidon.core.mandate import read_mandate
     from myrmidon.core.simulation import read_protocol
 
-    try:
-        for name in _SHARED_RECORDS:
-            _record_path(ws, ws.root / name)
-        mandate = read_mandate(ws)
-        if mandate is None and (ws.root / MANDATE_FILE).exists():
-            return [_sealed(ws, path, MANDATE_FILE)]
-        spec = read_protocol(ws)
-        pins = list(mandate.system_pins) if mandate else []
-        if spec:
-            pins.extend([*spec.system.files, *spec.pins()])
-        for path_name in dict.fromkeys(pin.path for pin in pins):
-            _record_path(ws, ws.resolve(path_name))
-        # Review currency depends on the report and figures as they stand.
-        name = LEDGER_FILENAME
+    ws = ctx.workspace
+    policy = SessionPolicy.of(ctx)
+    protected = []
+
+    def readable(name, target):
+        try:
+            policy.artifact(str(target))
+        except (Refused, OSError, RuntimeError):
+            protected.append(_sealed(ws, path, name))
+            return False
+        return True
+
+    available = {name for name in _SHARED_RECORDS if readable(name, ws.root / name)}
+    mandate = read_mandate(ws) if MANDATE_FILE in available else None
+    if MANDATE_FILE in available and mandate is None and (ws.root / MANDATE_FILE).exists():
+        protected.append(_sealed(ws, path, MANDATE_FILE))
+    spec = read_protocol(ws) if PROTOCOL_FILE in available else None
+    pins = list(mandate.system_pins) if mandate else []
+    if spec:
+        pins.extend([*spec.system.files, *spec.pins()])
+    for name in dict.fromkeys(pin.path for pin in pins):
+        if not readable(_INPUTS, ws.resolve(name)):
+            break
+    if review and LEDGER_FILENAME in available:
+        # Only review currency depends on the report and figures as they stand.
         evidence = {ws.root / ref.path for event in ws.ledger.events()
                     for ref in event.outputs if ref.role in ("report", "figure")}
         for target in evidence:
-            _record_path(ws, target)
-            if target.suffix == ".md":
-                _record_path(ws, target.with_suffix(".json"))
-    except (Refused, OSError, RuntimeError):
-        return [_sealed(ws, path, name)]
-    return []
+            if not readable(_REPORT, target) or (
+                    target.suffix == ".md" and not readable(_REPORT, target.with_suffix(".json"))):
+                break
+    return protected
 
 
 def study_card(root: Path, studies_root: Path, *, active: Path | None = None,
@@ -235,13 +237,11 @@ def _card(root: Path, studies_root: Path, active: Path | None, *, ctx=None,
                      origin="", question="", pipeline=[])
     try:
         ws = Workspace.open(root)
-        card.attention = (_protected_records(ws, rel) if receipt
-                          else study_attention(ws, rel, ctx=ctx))
-        if card.attention and card.attention[0].hides_study:
-            card.state, card.wait = "needs_you", card.attention[0].subject
-            return card
-        view = LedgerView.read(ws)
-        mandate, spec = read_mandate(ws), read_protocol(ws)
+        card.attention = [] if receipt else study_attention(ws, rel, ctx=ctx)
+        hidden = {i.source for i in card.attention if i.limits_evidence}
+        mandate = read_mandate(ws) if MANDATE_FILE not in hidden else None
+        spec = read_protocol(ws) if PROTOCOL_FILE not in hidden else None
+        view = LedgerView.read(ws) if LEDGER_FILENAME not in hidden else None
     except (WorkspaceError, OSError, ValueError, ValidationError) as exc:
         card.wait = f"the study cannot be read: {exc}"
         return card
@@ -250,6 +250,11 @@ def _card(root: Path, studies_root: Path, active: Path | None, *, ctx=None,
     card.origin = ws.origin
     card.question = mandate.question if mandate is not None else str(meta.get("description", ""))
     card.pipeline = [spec.workflow.kind] if spec and spec.workflow else ["open"]
+    if mandate is not None:
+        card.core_h_ceiling = mandate.ceiling_core_h
+    if view is None:
+        card.state, card.wait = "needs_you", card.attention[0].subject
+        return card
     events = view.events
     card.last_event_at = events[-1].timestamp.isoformat() if events else None
     report_step = write_study_report.step.name
@@ -261,9 +266,7 @@ def _card(root: Path, studies_root: Path, active: Path | None, *, ctx=None,
     signed = approvals(ws)
     digests = {a.digest for a in signed}
     since = min((a.timestamp for a in signed if a.timestamp), default=None)
-    if mandate is not None:
-        card.core_h_ceiling = mandate.ceiling_core_h
-    jobs = _stored_jobs(ws)
+    jobs = _stored_jobs(ws) if _JOBS not in hidden else None
     if jobs is not None:
         card.jobs_live = sum(not j.state.terminal for j in jobs)
         if mandate is not None:
@@ -288,6 +291,9 @@ def _card(root: Path, studies_root: Path, active: Path | None, *, ctx=None,
                                  owed=[n for n in spec.observables if n not in measured])
         card.deliverables_measured = len(measured)
         card.deliverables_owed = len(card.evidence.owed)
+    if hidden:
+        card.state, card.wait = "needs_you", card.attention[0].subject
+        return card
     try:
         if receipt:
             card.attention = _receipt_items(ws, card, mandate)
@@ -308,7 +314,6 @@ def _card(root: Path, studies_root: Path, active: Path | None, *, ctx=None,
 def _inbox(ws: Workspace):
     from myrmidon.orchestration.continuation import Inbox
 
-    _record_path(ws, ws.root / INBOX_FILENAME)
     return Inbox(ws.root)
 
 
@@ -403,10 +408,12 @@ def study_attention(ws: Workspace, path: str = "", *,
     from myrmidon.orchestration.protocol import compiled
     from myrmidon.orchestration.report import review_snapshot
 
-    if protected := _protected_records(ws, path):
-        return protected
+    look = replace(ctx or ToolContext(), workspace=ws, backend=None,
+                   config=ctx.config if ctx and ctx.config else MyrmidonConfig.load())
+    policy = SessionPolicy.of(look)
+    items = _protected_records(look, path, review=True)
+    hidden = {i.source for i in items}
     where = shlex.quote(str(ws.root))
-    items = []
 
     def item(kind, subject, source, since, hint):
         items.append(AttentionItem(study=path or ws.root.name, name=ws.meta.get("name")
@@ -414,20 +421,21 @@ def study_attention(ws: Workspace, path: str = "", *,
                                    source=source, since=since,
                                    hint=f"{hint} --study {where}" if hint else ""))
 
-    mandate = mandates.read_mandate(ws)
+    mandate = mandates.read_mandate(ws) if MANDATE_FILE not in hidden else None
     live = ctx.backend if journal and ctx else None
     journal = journal or ws.root / STATE_DIRNAME / "transcripts" / "lead.jsonl"
     source = str(journal.relative_to(ws.root)) if journal.is_relative_to(ws.root) else "workflow"
     try:
-        stop = _workflow_stop(_record_path(ws, journal))
+        stop = _workflow_stop(policy.artifact(str(journal)))
     except (Refused, OSError, ValueError, KeyError, TypeError, RuntimeError):
         items.append(_sealed(ws, path, source))
         stop = {}
     since = stop.get("ts")
-    resume = _resume_command(ws, live) if stop else ""
+    resume = _resume_command(ws, live) if stop and not hidden & {_JOBS, LEDGER_FILENAME} else ""
     if stop.get("kind") == "review_stop" and stop["checkpoint"] == "post_analysis":
-        snapshot = review_snapshot(ToolContext(workspace=ws), "post_analysis")
-        if stop["digest"] == snapshot["digest"]:
+        if hidden:
+            item("review", stop["reason"], source, since, "")
+        elif stop["digest"] == review_snapshot(look, "post_analysis")["digest"]:
             item("review", stop["reason"], source, since, resume and resume + ' --reply "$REPLY"')
     elif stop.get("kind") == "role_result":
         result = stop["result"]
@@ -436,15 +444,24 @@ def study_attention(ws: Workspace, path: str = "", *,
         if (detail := stop.get("blocker") or result.get("error")) and detail != result["reason"]:
             reason += f" — {detail}"
         item(kind, reason, source, since, resume)
-    elif stop.get("blocker") and stop["blocker"] != mandates.why_not_holding(ws):
-        item("workflow", stop["blocker"], source, since, resume)
+    elif stop.get("blocker") and (hidden or stop["blocker"] != mandates.why_not_holding(ws)):
+        if _JOBS in hidden:
+            next(i for i in items if i.source == _JOBS).subject = stop["blocker"]
+        else:
+            item("workflow", stop["blocker"], source, since, resume)
 
     proposal_stop = stop.get("kind") == "review_stop" and stop["checkpoint"] == "pre_spend"
     review_reason = None
-    signed = mandate is not None and mandate.digest in mandates.approved_digests(ws)
-    if mandate is not None and (not signed or proposal_stop):
-        look = replace(ctx or ToolContext(), workspace=ws, backend=None,
-                       config=ctx.config if ctx and ctx.config else MyrmidonConfig.load())
+    signed = (mandate is not None and LEDGER_FILENAME not in hidden
+              and mandate.digest in mandates.approved_digests(ws))
+    if mandate is not None and hidden & {_INPUTS, PROTOCOL_FILE, LEDGER_FILENAME, _JOBS}:
+        if mandate.status == "needs_input":
+            item("mandate", " ".join(mandate.questions), MANDATE_FILE, None, "")
+        if LEDGER_FILENAME not in hidden:
+            review = mandates.proposal_review(ws, mandate)
+            if reason := mandates.review_blocker(review, required=False):
+                item("review", reason, review["event"], since, "")
+    elif mandate is not None and (not signed or proposal_stop):
         spec = read_protocol(ws)
         decision = mandates.view(ws, mandate, compiled(look, spec, mandate.locks))
         review = decision["review"]
@@ -454,6 +471,8 @@ def study_attention(ws: Workspace, path: str = "", *,
                 if latest:
                     review_reason = "; ".join(latest["findings"])
                 item("review", reason, latest["event"] if latest else MANDATE_FILE, since, "")
+            elif key == "ceiling":
+                item("mandate", decision["preview"], MANDATE_FILE, None, "")
             elif key == "mandate" and mandate.status == "needs_input":
                 item("mandate", " ".join(mandate.questions), MANDATE_FILE, None,
                      answer_command(ws, mandate))
@@ -463,11 +482,11 @@ def study_attention(ws: Workspace, path: str = "", *,
             item("approval", f"{mandates.why_not_holding(ws)} "
                  f"(at most {mandate.ceiling_core_h:g} core-h)", MANDATE_FILE,
                  None, "myrmidon approve")
-    if proposal_stop and stop["reason"] != review_reason:
-        snapshot = review_snapshot(ToolContext(workspace=ws), "pre_spend")
-        if stop["digest"] == snapshot["digest"]:
-            item("review", stop["reason"], source, since, "")
+    if proposal_stop and stop["reason"] != review_reason and (
+            hidden or stop["digest"] == review_snapshot(look, "pre_spend")["digest"]):
+        item("review", stop["reason"], source, since, "")
     try:
+        policy.artifact(INBOX_FILENAME)
         questions = _inbox(ws).open_questions()
     except (Refused, OSError, ValueError, RuntimeError):
         items.append(_sealed(ws, path, INBOX_FILENAME))
@@ -698,7 +717,12 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
         card = _card(ws.root, studies_root, None, ctx=look)
         board = StudyBoard(**card.model_dump(), backend=getattr(ctx.config, "backend", ""),
                            sandbox=getattr(getattr(ctx.config, "sandbox", None), "mode", ""))
-        if card.attention and card.attention[0].hides_study:
+        if any(i.limits_evidence for i in card.attention):
+            # The full evidence digest depends on protected files. Keep the independent
+            # counts and terms already read from the ledger, mandate and job store.
+            board.review.status = "unknown"
+            board.spend = Spend(used=card.core_h_used, booked=card.core_h_booked,
+                                ceiling=card.core_h_ceiling)
             return board
         try:
             view = LedgerView.read(ws)
@@ -1170,7 +1194,7 @@ def show_study(ctx, request: StudyStatusRequest) -> Observation:
     obs = Observation(ok=True, record=False, summary=render_board(board),
                       console=board.model_dump(mode="json"))
     if ctx.tool_scope and board.attention and not any(
-            i.hides_study or i.kind == "sealed" and i.source == INBOX_FILENAME
+            i.limits_evidence or i.kind == "sealed" and i.source == INBOX_FILENAME
             for i in board.attention):
         # The receipt predates the workflow queue. Reuse the board's evidence and
         # restore only the fields affected by the queue and its rendering.
