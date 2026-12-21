@@ -828,7 +828,8 @@ def finalize_result(ctx, *, environment_reader=None):
                 suggestion='Put the question to the researcher in the conversation.'))
         try:
             environment = environment_reader(ctx.engines) if environment_reader else None
-            write_status(ctx.workspace, view=after, compute=getattr(ctx.config, 'compute', None),
+            write_status(ctx.workspace, ctx=ctx, view=after,
+                         compute=getattr(ctx.config, 'compute', None),
                          environment=environment.value if environment is not None else None,
                          environment_findings=environment.findings('engine environment')
                          if environment is not None else ())

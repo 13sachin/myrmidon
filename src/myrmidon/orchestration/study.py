@@ -400,14 +400,14 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
 
 
 @_looking()
-def write_status(ws: Workspace, *, attention=None, **kwargs) -> None:
+def write_status(ws: Workspace, *, attention=None, ctx=None, **kwargs) -> None:
     """Replace the derived view atomically, leaving the old view intact on failure."""
     from myrmidon.core.mandate import read_mandate
     from myrmidon.core.simulation import read_protocol
 
     target = ws.root / "STATUS.md"
     if attention is None:
-        attention = study_attention(ws)
+        attention = study_attention(ws, ctx=ctx)
     if attention and attention[0].hides_study:
         return
     mandate, spec = read_mandate(ws), read_protocol(ws)

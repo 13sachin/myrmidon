@@ -1937,7 +1937,8 @@ class Conductor:
             from myrmidon.orchestration.study import write_status
 
             try:
-                result.attention = study_attention(self.ctx.workspace, journal=self.journal.path)
+                result.attention = study_attention(self.ctx.workspace, journal=self.journal.path,
+                                                   ctx=self.ctx)
                 if result.blocker and any(i.kind == "sealed" and i.source != INBOX_FILENAME
                                           for i in result.attention):
                     result.blocker = result.attention[0].subject

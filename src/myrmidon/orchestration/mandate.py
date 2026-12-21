@@ -286,14 +286,27 @@ def answer_command(ws, mandate: mandates.Mandate) -> str:
     """Revise the draft in place, keeping the terms and any extra system files it pins."""
     args = ["myrmidon call mandate_write", "revise=true"]
     if CEILING_QUESTION in mandate.questions:
-        args.append('ceiling_core_h="$CORE_HOURS"')
+        args.append('ceiling_core_h="${CORE_HOURS:-null}"')
     if SYSTEM_QUESTION in mandate.questions:
-        args.append('system_files="$SYSTEM_FILES"')
+        args.append('system_files="${SYSTEM_FILES:-[]}"')
     elif mandate.system_pins:
         automatic = {pin.path for pin in _pins_of(ws, read_protocol(ws), [])}
         extra = [pin.path for pin in mandate.system_pins if pin.path not in automatic]
         if extra:
             args.append("system_files=" + shlex.quote(json.dumps(extra)))
+    # The CLI accepts repeated JSON lists. Each unset answer contributes its
+    # original question. Supplied replies go in the revision's existing reason.
+    reason = [shlex.quote(mandate.reason)] if mandate.reason else []
+    for index, question in enumerate(mandate.questions, 1):
+        if question in (CEILING_QUESTION, SYSTEM_QUESTION):
+            continue
+        answer = f'"${{ANSWER_{index}:-}}"'
+        pending = shlex.quote(json.dumps([question]))
+        args.append(f'questions="$(test -n {answer} || printf %s {pending})"')
+        label = shlex.quote((" " if reason else "") + question + " ")
+        reason.append(f'"$(test -z {answer} || printf %s {label} {answer})"')
+    if reason:
+        args.append("reason=" + "".join(reason))
     return " ".join(args)
 
 
@@ -325,7 +338,16 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str | None = 
         watch_defaults=mandate.recovery.watch is None,
         text=text)
     if summary is not None:
+        if mandate.status == "ready":
+            decision = mandates.view(ws, mandate, comp, spent)
+            if decision["blocked"]:
+                return obs.presented(summary=decision["preview"])
         return obs
+    from myrmidon.orchestration.lab import _protected_records
+
+    if protected := _protected_records(ws):
+        return Observation(ok=True, summary=protected[0].subject,
+                           recorded_fields={"summary": obs.summary, **obs.model_extra})
     view = mandates.view(ws, mandate, comp, spent, detail=True, pad="  ")
     standing = "approved" if approved else "not approved"
     return obs.presented(

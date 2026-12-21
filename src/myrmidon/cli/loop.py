@@ -97,6 +97,13 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
     comp = compiled(ctx, read_protocol(ws), mandate.locks) if mandate is not None else None
     view = mandates.view(ws, mandate, comp, spent, detail=detail,
                          concise=not (detail or as_json))
+    if show:
+        from myrmidon.orchestration.lab import _protected_records
+
+        if protected := _protected_records(ws):
+            message = protected[0].subject
+            typer.echo(json.dumps({"preview": message, "text": message}) if as_json else message)
+            raise typer.Exit(1 if view["blocked"] else 0)
     if mandate is not None:
         from myrmidon.orchestration.spec import spec_view
 

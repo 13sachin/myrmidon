@@ -998,7 +998,7 @@ def review_blocker(review: dict | None, required: bool) -> str:
         return ""
     return (f"the proposal's review asks for changes ({latest['decision']}): "
             + "; ".join(latest["findings"] or ["no finding stated"])
-            + ". Revise the spec, or proceed past them: approve --accept-review REASON")
+            + ". The researcher can revise the proposal or accept the findings with a reason.")
 
 
 def over_ceiling(estimate_core_h: float, ceiling_core_h: float) -> str:
@@ -1045,11 +1045,15 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
     decided = [d for _, d in study_decisions(ws.ledger.events())]
     spec = read_protocol(ws)
     estimate = comp.estimate_core_h if comp is not None else 0.0
-    blocked = blocked or over_ceiling(estimate, mandate.ceiling_core_h)
-    # a study built from a spec is approved on its proposal's review
+    # The first blocker still decides approval. Show the remaining work in the
+    # same order, including a required review of a study built from a spec.
     review = proposal_review(ws, mandate)
-    blocked = blocked or review_blocker(review, any(
-        pin.path.startswith(SPEC_PINS) for pin in mandate.system_pins))
+    required = any(pin.path.startswith(SPEC_PINS) for pin in mandate.system_pins)
+    blockers = {key: reason for key, reason in (
+        ("mandate", blocked),
+        ("ceiling", over_ceiling(estimate, mandate.ceiling_core_h)),
+        ("review", review_blocker(review, required))) if reason}
+    blocked = next(iter(blockers.values()), "")
     reviewed = [] if review is None else [
         "", f"REVIEW        {review['decision']} (event {review['event']})",
         *(f"  - {finding}" for finding in review["findings"]),
@@ -1062,7 +1066,8 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         "kind": "mandate",
         "study": str(ws.root),
         "question": mandate.question,
-        "preview": _approval_preview(blocked, estimate) if comp is not None else "",
+        "blockers": blockers,
+        "preview": _approval_preview(". ".join(blockers.values()), estimate) if comp else "",
         "text": render(mandate, spec, comp=comp, spent=spent, detail=detail,
                        decided=decided, concise=concise, pad=pad)
         + "\n".join(reviewed),

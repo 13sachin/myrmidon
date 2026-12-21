@@ -35,11 +35,14 @@ def _lab(all_studies: bool, config: str):
     the active pointer names for this project)."""
     from pathlib import Path
 
+    from myrmidon.config import MyrmidonConfig
     from myrmidon.core.studies import active_workspace_path, project_dir
+    from myrmidon.core.tool import ToolContext
 
-    root = studies_root_path(config_file(config))
-    return (root, None if all_studies else str(project_dir()),
-            active_workspace_path(root, Path.cwd()))
+    ctx = ToolContext(config=config_file(config) or MyrmidonConfig.load())
+    root = studies_root_path(ctx.config)
+    return dict(studies_root=root, origin=None if all_studies else str(project_dir()),
+                active=active_workspace_path(root, Path.cwd()), ctx=ctx)
 
 
 @app.command("studies", rich_help_panel=PANEL_WORK)
@@ -61,8 +64,7 @@ def studies(
 
     from myrmidon.orchestration.lab import render_cards, study_cards
 
-    root, origin, active = _lab(all_studies, config)
-    cards = study_cards(root, origin=origin, scratch=scratch, active=active)
+    cards = study_cards(scratch=scratch, **_lab(all_studies, config))
     typer.echo(json.dumps([c.model_dump(mode="json") for c in cards], indent=2) if as_json
                else render_cards(cards))
 
@@ -86,8 +88,7 @@ def attention(
 
     from myrmidon.orchestration.lab import attention_items, render_attention
 
-    root, origin, active = _lab(all_studies, config)
-    items = attention_items(root, origin=origin, scratch=scratch, active=active)
+    items = attention_items(scratch=scratch, **_lab(all_studies, config))
     typer.echo(json.dumps([i.model_dump(mode="json") for i in items], indent=2) if as_json
                else render_attention(items))
 
