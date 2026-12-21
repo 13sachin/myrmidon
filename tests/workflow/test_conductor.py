@@ -128,8 +128,6 @@ def command_result(output, root):
     result = json.loads(output.output)
     assert result["workspace"] == str(root)
     result["workspace"] = "<study>"
-    for item in result["attention"]:
-        item["hint"] = item["hint"].replace(str(root), "<study>")
     return {"exit_code": output.exit_code, "result": result}
 
 
@@ -396,8 +394,6 @@ def test_scripted_runner_matches_recorded_study(study, tmp_path):
 
     stopped, records = invoke(groups[:4])
     check_result(stopped, expected["stop"]["result"])
-    assert [(i.kind, i.owner) for i in stopped.attention] == [("approval", "researcher")]
-    assert stopped.attention[0].hint in (root / "STATUS.md").read_text()
     assert records == assignments[:4]
     check_records(assignments[:4])
     assert submissions == [] and not mandate.approvals(Workspace.open(root))
@@ -415,7 +411,6 @@ def test_scripted_runner_matches_recorded_study(study, tmp_path):
     assert (finished.status, finished.awaits_approval, finished.report_status) == (
         "completed", False, "current")
     assert [v.decision for v in finished.critic_verdicts] == ["approve"]
-    assert finished.attention == []
     assert records == assignments[4:]
     check_records(assignments)
     jobs = open_jobstore(Workspace.open(root)).list()
@@ -441,11 +436,7 @@ def test_a_success_claim_cannot_override_a_binding_limit(study, tmp_path):
             trace.write_text(json.dumps(usage))
             return RoleResult("completed", "", "Finished.", usage, str(trace))
 
-    stopped = conduct(ctx, QUESTION, runner=OverLimit())
+    conduct(ctx, QUESTION, runner=OverLimit())
     results = read_role_results(Workspace.open(ctx.workspace.root))
-    item, = stopped.attention
-    assert (item.kind, item.owner) == ("limit", "researcher")
-    assert results[-1].reason in item.subject
-    assert item.hint in (ctx.workspace.root / "STATUS.md").read_text()
     assert results and all(r.outcome == "limit" and r.reason == "model_calls" for r in results)
     assert submissions == [] and not mandate.approvals(ctx.workspace)

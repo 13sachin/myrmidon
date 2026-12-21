@@ -386,8 +386,6 @@ def agent_workflow(
             for v in result.critic_verdicts],
         "lead_episodes": lead,
         "workspace": result.workspace, "blocker": result.blocker,
-        "attention": [item.model_dump() for item in result.attention],
-        **({"status_error": result.status_error} if result.status_error else {}),
         "live_job_ids": result.live_job_ids,
         "execution_digest": result.execution_digest,
         **({"reply": {"recorded": result.reply_recorded, **({} if result.reply_recorded else {
