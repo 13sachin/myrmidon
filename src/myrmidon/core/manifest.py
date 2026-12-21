@@ -173,6 +173,8 @@ class Manifest(_Model):
     findings: list[str | Finding] = Field(default_factory=list)
     context: Context = Field(default_factory=Context)
     files: list[FileRead] = Field(default_factory=list)
+    # Transient preprocessor evidence for the map, outside the manifest payload.
+    inactive_includes: list[int] = Field(default_factory=list, exclude=True)
     #: whether the files listed are exactly the ones the engine read under the context
     closure_verified: bool = False
     solvent_replacement: SolventReplacement | None = None

@@ -61,3 +61,37 @@ def test_export_symmetries(tmp_path):
                     assert len(candidates[i]) > 1
                 if label in ("C1", "C3") and left != methyl[0]:
                     assert candidates[i] == [3, 5]
+
+
+def test_intermediate(ws_ctx, discovered):
+    witness._real(ws_ctx, discovered, "acpype")
+    first = _charge(ws_ctx, witness._copy(ws_ctx, "acetone.mol2"))
+    ws = ws_ctx.workspace
+    intermediate = ws.resolve(witness._artifact(first, "bonded_structure")).with_suffix(".sdf")
+    assert intermediate.is_file() and not ws.ledger.last_output(ws.relpath(intermediate))
+    second = _charge(ws_ctx, intermediate)
+    result = witness._origin(witness._reopen(ws_ctx), "LIG#1 C1", product=second,
+                             output=witness._structure(second))
+    assert result["status"] == "unknown"
+
+
+def test_topology_pair(ws_ctx, discovered):
+    witness._real(ws_ctx, discovered, "acpype")
+    witness._real(ws_ctx, discovered, "gromacs")
+    first = witness._copy(ws_ctx, "acetone.mol2")
+    other = first.with_name("translated.mol2")
+    lines = first.read_text().splitlines()
+    for i in range(lines.index("@<TRIPOS>ATOM") + 1, lines.index("@<TRIPOS>BOND")):
+        fields = lines[i].split()
+        fields[2] = f"{float(fields[2])+2:.4f}"
+        lines[i] = " ".join(fields)
+    other.write_text("\n".join(lines) + "\n")
+    a, b = _charge(ws_ctx, first), _charge(ws_ctx, other)
+    for topology, expected in ((b, "unknown"), (a, "exact")):
+        made = witness._call(ws_ctx, "system_build", structure=witness._structure(a),
+                             topology=witness._artifact(topology, "topology"),
+                             box_type="cubic", distance_nm=1.2, solvate=False, neutralize=False)
+        again = witness._reopen(ws_ctx)
+        witness._supplied(again, made, made.structure, "LIG#1 C1", first, 3)
+        answer = witness._aspect(again, made, made.structure, "LIG#1 C1", "parameter")
+        assert answer["status"] == expected

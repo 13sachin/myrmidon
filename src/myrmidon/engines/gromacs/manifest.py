@@ -106,12 +106,16 @@ class Closure:
 
     def __init__(self, top: Path, search: list[Path], defines: list[str]):
         self.files: list[tuple[Path, bool]] = []  # (path, found)
+        self.active: set[Path] = set()
         self.molecules: list[str] = []
         self.raw: list[str] = []  # every line, every branch: what the restraint scan reads
         self.verifiable = True
         self._search = search
         self._defined = {d[2:].split("=", 1)[0] for d in defines if d.startswith("-D")}
         self._walk(top, active=True, depth=0)
+        # In manifest.files the topology precedes the includes in walk order.
+        self.inactive = [i for i, (path, found) in enumerate(self.files, 1)
+                         if found and path not in self.active]
 
     def _walk(self, path: Path, active: bool, depth: int) -> None:
         if depth > 20:
@@ -134,6 +138,8 @@ class Closure:
                 if all(p != target for p, _ in self.files):
                     self.files.append((target, found is not None))
                 if found is not None:
+                    if on:
+                        self.active.add(found)
                     self._walk(found, on, depth + 1)
                 elif on:
                     self.verifiable = False
@@ -679,6 +685,7 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
     ndx = files.get("index")
     if (held is not None and held.closure_verified and held.context == context
             and held.producer == _producer(ctx) and held.files == expected):
+        held.inactive_includes = closure.inactive
         return held
     if cached_only:
         return None
@@ -690,7 +697,7 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
 
         box_read = box_geometry(structure)
         made = Manifest(producer=_producer(ctx), context=context, files=expected,
-                        box=box_read.value)
+                        inactive_includes=closure.inactive, box=box_read.value)
         if held is not None and [f for f in held.files if f.role != "index"] == [
                 f for f in expected if f.role != "index"]:
             made.solvent_replacement = held.solvent_replacement
@@ -758,7 +765,7 @@ def copy_source(ctx, path: Path, count: int) -> AtomSource:
     else:
         parent = ws.ledger.producer(source.model_copy(update={"role": "structure"}))
     supplied = False
-    if not parent and source.role == "structure" and ws.ledger.last_output(source.path) is None:
+    if not parent and source.role == "structure" and ws.supplied_input(source.path):
         top = next((a for a in CALL_INPUTS.get() if a.role == "topology"), None)
         if top:
             from myrmidon.engines.facts import data_dir_of
@@ -821,9 +828,9 @@ def standalone_layout(ctx, top: Path, structure: Path) -> Manifest:
     text, _ = expanded_topology(top, (data_dir,) if data_dir else ())
     labels = load_residue_map(None, top)
     sidecar = residue_map_file(None, top)
-    _, _, files = _read_under({"structure": structure, "topology": top}, data_dir,
+    _, closure, files = _read_under({"structure": structure, "topology": top}, data_dir,
                               Context(), (sidecar, labels) if sidecar else None)
-    manifest = Manifest(producer=_producer(ctx), files=files)
+    manifest = Manifest(producer=_producer(ctx), files=files, inactive_includes=closure.inactive)
     _layout(manifest, text, structure, data_dir, labels.value if not labels.unread else {})
     if manifest.correspondence["structure"].status != "verified":
         manifest.status = "unresolved"
@@ -852,6 +859,7 @@ def publish_copies(ctx, top: Path, targets: list[MappedAtoms],
         last = mapping.targets[-1]
         mapping.targets.append(last.model_copy(update={
             "target": ArtifactRef.from_path(final, "structure", ws.root), "copy_of": last.target}))
+    mapping.inactive_includes = manifest.inactive_includes
     mapping.chains = {c.id: match[1] for c in manifest.components
                       if (match := re.fullmatch(r"Protein_chain_(\w+)", c.molecule))}
     ref = mapping.write(top.parent, ws.root)

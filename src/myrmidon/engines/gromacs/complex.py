@@ -505,7 +505,7 @@ def assembly_target(ctx, made: Assembly, components: list[Component]
         if rows is None:
             continue
         position = copy_source(ctx, part.structure, rows.count)
-        position.supplied = ws.ledger.last_output(position.source.path) is None
+        position.supplied = ws.supplied_input(position.source.path)
         pose = rows.target(block.parent.source)
         pose.parameters = parameters
         mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(),

@@ -490,7 +490,7 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     maps = []
     # Each rigid move acts on the candidate array without reindexing it.
     # The fit of a decoy does not read the fitted candidate or any sibling.
-    parents = {n: (ws.ledger.producer(ref), ws.ledger.last_output(ref.path) is None)
+    parents = {n: (ws.ledger.producer(ref), ws.supplied_input(ref.path))
                for n, ref in sources.items()}
     for name in products:
         if not placed[name]["verified_order"]:

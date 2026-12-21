@@ -91,3 +91,43 @@ def test_map_reads(ws_ctx, monkeypatch):
     reads.clear()
     assert witness._origin(again, "ACT#1 C1", product=made, output=output)["status"] == "exact"
     assert reads == dict.fromkeys(maps, 1)
+
+
+def test_project_input(ws_ctx):
+    source = Path.cwd() / "outside.mol2"
+    source.write_bytes((witness.INPUT / "acetone.mol2").read_bytes())
+    made = witness._parameterize(ws_ctx, str(source))
+    answer = witness._call(witness._reopen(ws_ctx), "study_ledger", what="atom_origin",
+                           event=made.provenance_id, output=witness._structure(made),
+                           atom="LIG#1 C1")
+    assert answer.status == "unknown"
+    assert str(source) not in answer.model_dump_json()
+    assert witness._sha(source) not in answer.model_dump_json()
+
+
+def test_staged_include(ws_ctx):
+    from tests.conftest import compiles
+
+    from myrmidon.core.tool import REGISTRY
+
+    source, top = witness._supplied_pair(ws_ctx)
+    part = top.with_name("local.itp")
+    part.write_bytes(top.read_bytes())
+    top.write_text('#include "local.itp"\n')
+    compiles(ws_ctx.process, part)
+    made = witness._call(ws_ctx, "system_build", structure=source.name, topology=top.name,
+                         water="tip3p", solvate=False, neutralize=False)
+    again = witness._reopen(ws_ctx)
+    ws = again.workspace
+    staged = ws.resolve(made.topology).with_name(part.name)
+    query = dict(what="atom_origin", atom="protein A:35 CD", event=made.provenance_id,
+                 output=made.structure, origin="parameter")
+    assert witness._call(again, "study_ledger", **query).status == "exact"
+    staged.write_text(staged.read_text().replace("GLH CD", "GLH XX"))
+    edited = REGISTRY.call("study_ledger", again, query)
+    ws.restrict_access((ws.relpath(staged),), blinded=False)
+    sealed = REGISTRY.call("study_ledger", again, query)
+    assert edited.status == "unknown"
+    assert sealed.status == "unknown"
+    assert staged.name not in sealed.model_dump_json()
+    assert witness._sha(part) not in sealed.model_dump_json()

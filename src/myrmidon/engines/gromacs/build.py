@@ -447,7 +447,7 @@ def _conversion_map(ctx, structure: Path, reorder: Path, manifest: Manifest,
     ws = ctx.workspace
     return AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(), source=source,
                        source_event=ws.ledger.producer(source),
-                       supplied=ws.ledger.last_output(source.path) is None,
+                       supplied=ws.supplied_input(source.path),
                        source_atoms=len(atoms), omitted=spans(omitted), targets=[target])
 
 

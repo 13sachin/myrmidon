@@ -1007,11 +1007,12 @@ def _mapped_output(ws, policy, event, layout, output, maps):
     return mapping, target, ref
 
 
-def _build_manifest(ws, policy, event, ref, mapping, digest: str):
+def _build_manifest(ws, policy, event, ref, mapping, digest: str, library):
     """Check the sealed layout and both endpoints before resolving a row."""
     from myrmidon.core.artifacts import sha256_cached
     from myrmidon.core.manifest import FileRead, mapped_manifest
     from myrmidon.core.simulation import PINNED_DIR
+    from myrmidon.core.tool import Refused
 
     top = mapping.topology or next((a for a in event.outputs if a.role == "topology"), None)
     structure = mapping.targets[-1].target
@@ -1023,6 +1024,21 @@ def _build_manifest(ws, policy, event, ref, mapping, digest: str):
         return None
     if any(sha256_cached(policy.artifact(a.path)) != a.sha256 for a in (top, structure)):
         return None
+    # Local includes are staged independently of the original input files.
+    for i, item in enumerate(manifest.files):
+        if item.role != "include" or not item.sha256:
+            continue
+        path = Path(top.path).parent / item.path
+        if path.is_absolute() and not path.is_relative_to(ws.root) and (
+                i in mapping.inactive_includes or library and path.is_relative_to(library)):
+            continue  # Unused conditional directive or installed force-field data.
+        try:
+            staged = policy.artifact(str(path))
+        except Refused:
+            # A protected dependency cannot certify the layout.
+            return None
+        if sha256_cached(staged) != item.sha256:
+            return None
     if FileRead(role=ref.role, path=ref.path, sha256=ref.sha256) not in manifest.atom_mappings:
         return None
     return manifest
@@ -1123,6 +1139,7 @@ def _run_build(ws, policy, name: str, evidence: list[dict], *, snapshot=None, ma
 
 def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     """Follow the named output through its recorded producers to the first gap."""
+    from dataclasses import replace
     from itertools import takewhile
 
     from myrmidon.analysis.snapshots import select_snapshots
@@ -1130,6 +1147,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     from myrmidon.core.artifacts import sha256_cached
     from myrmidon.core.contracts import MappedAtoms
     from myrmidon.core.lineage import kind_read
+    from myrmidon.engines.facts import data_dir_of
     from myrmidon.engines.structure.prepare import (
         deposit_origins,
         select_structure,
@@ -1142,7 +1160,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
         return failed("INVALID_PARAMS", "give an atom with a run or with an event and output",
                       hint=ATOM_NAMES)
     ws = ctx.workspace
-    policy = SessionPolicy.of(ctx)
+    policy = replace(SessionPolicy.of(ctx), study_only=True)
     policy.artifact(str(ws.ledger.path))
     evidence = []
 
@@ -1212,6 +1230,16 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 return unknown("The atom map does not match the recorded producer and output.")
             mapping, target, ref = held
             hop["sha256"] = ref.sha256
+            if request.origin == "parameter" and topology and mapping.topology:
+                # A structure may have been paired with another export's topology.
+                # Follow only the parameter file actually pinned by the consumer.
+                pinned = {(a.path, a.sha256) for a in topology}
+                if ((mapping.topology.path, mapping.topology.sha256) not in pinned
+                        or mapping.molecule and not any(
+                            a.role == "topology" and (a.path, a.sha256) in pinned
+                            for a in event.outputs)):
+                    return unknown("The build used a different parameter file.")
+                topology = []
             if event.tool == select_snapshots.step.name:
                 build = _run_build(ws, policy, event.params.get("run", ""), evidence,
                                    snapshot=event, mapping=mapping)
@@ -1249,7 +1277,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                                     ws.ledger.events())
                 writers = [ev for ev in earlier if ev.ok and any(
                     a.path == mapping.source.path for a in ev.outputs)]
-                if not writers and not mapping.source_event:
+                if mapping.supplied and not writers and not mapping.source_event:
                     origins = deposit_origins(before, mapping, rows)
                     break
                 if (len(writers) != 1 or writers[0].event_id != mapping.source_event
@@ -1272,7 +1300,8 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                         or any(not 1 <= i <= len(mapping.atom_names) for i in ordinals)):
                     return unknown(unresolved)
             else:
-                manifest = _build_manifest(ws, policy, event, ref, mapping, digest)
+                manifest = _build_manifest(ws, policy, event, ref, mapping, digest,
+                                           data_dir_of(ctx.engines))
                 if manifest is None:
                     return unknown("The system layout or its recorded files could not be verified.")
                 ordinal = _ordinal(manifest, atom, mapping.chains)
@@ -1327,7 +1356,11 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             if not internal:
                 # A preceding order-preserving operation can predate the first
                 # pairing with a topology. Keep that pair across those copies.
-                topology = [a for a in event.inputs if a.role in ("topology", "topology.include")]
+                topology = [a for a in event.inputs if a.role in ("topology", "topology.include")
+                            and source.role == "structure"]
+                if request.origin == "parameter" and any(
+                        sha256_cached(policy.artifact(a.path)) != a.sha256 for a in topology):
+                    return unknown("The input topology or an include could not be verified.")
                 if parent.supplied and not parent.source_event:
                     if Path(source.path).suffix.lower() == ".pdb":
                         origins = deposit_origins(policy.artifact(source.path), parent, rows)

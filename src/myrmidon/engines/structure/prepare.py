@@ -1773,6 +1773,7 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
     mapping = AtomMapping(
         study=ctx.workspace.root.name, producer=CALL_EVENT.get(),
         source=source_ref, source_event=ctx.workspace.ledger.producer(source_ref),
+        supplied=ctx.workspace.supplied_input(source_ref.path),
         source_atoms=deposit.source_atoms, omitted=omitted,
         targets=[protein, *(
             MappedAtoms.selected(ref, [a.source_row for a in inst])

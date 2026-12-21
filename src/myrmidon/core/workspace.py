@@ -180,6 +180,19 @@ class Workspace:
         d.mkdir(exist_ok=True)
         return d
 
+    def supplied_input(self, path: str) -> bool:
+        """Mark a named starting input at the study root or in its input stage.
+
+        Generated stages can contain unlisted intermediates. Their consumption
+        never establishes a starting file, even without a recorded writer.
+        """
+        source = (self.root / path).resolve()
+        folder = source.parent
+        stage = STAGE_RE.fullmatch(folder.name)
+        entry = folder == self.root or (folder.parent == self.root and stage is not None
+                                        and stage[2] == "input")
+        return entry and self.ledger.last_output(self.relpath(source)) is None
+
     def stages(self) -> list[str]:
         found = [(int(m.group(1)), child.name) for child in self.root.iterdir()
                  if child.is_dir() and (m := STAGE_RE.match(child.name))]

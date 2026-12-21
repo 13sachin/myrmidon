@@ -518,7 +518,7 @@ def _bonded_map(ctx, given: Path, mol, path: Path, name: str) -> list[ArtifactRe
     target.added = added
     mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(), source=source,
                           source_event=ws.ledger.producer(source), source_atoms=count,
-                          supplied=ws.ledger.last_output(source.path) is None,
+                          supplied=ws.supplied_input(source.path),
                           molecule=name, atom_names=[atom_name(a) for a in written.GetAtoms()],
                           targets=[target], omitted=omitted)
     try:
@@ -528,7 +528,8 @@ def _bonded_map(ctx, given: Path, mol, path: Path, name: str) -> list[ArtifactRe
         return []
 
 
-def _export_rows(mol, gro: Path, text: str) -> list[list[int]] | None:
+def _export_rows(mol, gro: Path, text: str, *, parameters: bool = False
+                 ) -> list[list[int]] | None:
     """Check the common GRO/ITP export against the actual bonded input, in Å.
 
     Amber writes intermediate coordinates to 0.001 Å. Allow half that unit plus
@@ -574,9 +575,10 @@ def _export_rows(mol, gro: Path, text: str) -> list[list[int]] | None:
         # while leaving every bond intact. Require the persistent identifiers
         # on both products to corroborate a unique coordinate assignment.
         names = [atom_name(mol.GetAtomWithIdx(i)) for i in order]
-        if len(set(names)) == n and names == list(product.names):
+        persistent = len(set(names)) == n and set(names) == set(product.names)
+        if (names == list(product.names) if persistent else not parameters):
             return [[i + 1] for i in order]
-        possible = [set() for _ in atoms]
+        possible = []
 
     # A partial position copy must admit a complete assignment. With no
     # position evidence, retain every element- and bond-preserving assignment.
@@ -613,7 +615,7 @@ def _record_export(ctx, made, bonded: ArtifactRef, producer: str, event: str) ->
         if not _bonded_records(path, mol):
             return
         text = ws.resolve(itp.path).read_text()
-        rows = _export_rows(mol, ws.resolve(gro.path), text)
+        rows = _export_rows(mol, ws.resolve(gro.path), text, parameters=True)
     except (OSError, ValueError, Refused):
         # No data lost: unavailable evidence leaves the products unmapped.
         return

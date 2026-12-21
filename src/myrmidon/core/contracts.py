@@ -137,6 +137,7 @@ class AtomMapping(AtomSource):
     """Content-bound atom correspondence for the structures written by one event."""
 
     targets: list[MappedAtoms] = Field(default_factory=list)
+    inactive_includes: list[int] = Field(default_factory=list, exclude_if=lambda v: not v)
     chains: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
     #: Single molecule shared by standalone targets in the same row order.
     molecule: str = Field(default="", exclude_if=lambda v: not v)
@@ -543,7 +544,7 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
                 if relation == "mapped" and named.check_seconds is not None:
                     record["check_seconds"] = named.check_seconds
                 if (relation == "preserves" and named.role == "structure"
-                        and ctx.workspace.ledger.last_output(named.path) is None):
+                        and ctx.workspace.supplied_input(named.path)):
                     record["supplied"] = True
             out.append(record)
     return out
