@@ -105,7 +105,7 @@ def test_intermediate(ws_ctx, discovered):
     first = _charge(ws_ctx, witness._copy(ws_ctx, "acetone.mol2"))
     ws = ws_ctx.workspace
     intermediate = ws.resolve(witness._artifact(first, "bonded_structure")).with_suffix(".sdf")
-    assert intermediate.is_file() and not ws.ledger.last_output(ws.relpath(intermediate))
+    assert ws.ledger.last_output(ws.relpath(intermediate)).sha256 == witness._sha(intermediate)
     second = _charge(ws_ctx, intermediate)
     result = witness._origin(witness._reopen(ws_ctx), "LIG#1 C1", product=second,
                              output=witness._structure(second))

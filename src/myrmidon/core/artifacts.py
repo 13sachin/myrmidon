@@ -16,7 +16,7 @@ from typing import BinaryIO
 from pydantic import BaseModel, Field
 
 #: Evidence for explicit atom queries, omitted from ordinary product listings.
-ATOM_EVIDENCE = {"atom_mapping", "bonded_structure"}
+ATOM_EVIDENCE = {"atom_mapping", "bonded_structure", "conversion_intermediate"}
 
 
 def sha256_file(path: Path, chunk: int = 1 << 20) -> str:

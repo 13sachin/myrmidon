@@ -717,10 +717,20 @@ def parametrize_ligand(ctx: ToolContext, params):
     resources = params.resources()
     placement = place(resources, envelope)
     evidence = _bonded_map(ctx, given, mol, structure, name)
+    # A later import of a working copy or the SDF must see its writer even
+    # when no atom correspondence was established for that intermediate.
+    intermediates = []
+    for path in (given, structure.with_suffix(".sdf")):
+        try:
+            intermediates.append(ArtifactRef.from_path(path, "conversion_intermediate",
+                                                       ctx.workspace.root))
+        except OSError:
+            # Missing optional evidence does not change the charge calculation.
+            continue
     if not placement.in_session:
         job = _booked(run, argv, resources, facts, placement.reason,
                       {"PATH": env["PATH"], "OMP_NUM_THREADS": "1"})
-        job.artifacts.extend(evidence)
+        job.artifacts.extend([*evidence, *intermediates])
         return job
     started = time.monotonic()
     try:
@@ -741,6 +751,7 @@ def parametrize_ligand(ctx: ToolContext, params):
     if made.ok and evidence:
         made.artifacts.extend(evidence)
         _record_export(ctx, made, evidence[0], CALL_EVENT.get(), CALL_EVENT.get())
+    made.artifacts.extend(intermediates)
     made.session_envelope, made.placement = envelope.model_dump(), "session"
     # the envelope it ran under, on its ledger event: a report states one the machine's
     # config does not (orchestration/report.py)
