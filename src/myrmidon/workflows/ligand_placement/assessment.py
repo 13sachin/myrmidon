@@ -229,6 +229,22 @@ def _write_pdb(path: Path, elements: list[str], xyz: np.ndarray,
             zip(names, resnames, elements, xyz, strict=True), 1)) + "END\n")
 
 
+def _written_order(path, names, elements, positions, resnames) -> bool:
+    """Compare every PDB record with the row sent to the writer at its precision."""
+    from myrmidon.engines.structure.prepare import parse_pdb_atoms
+
+    try:
+        read = parse_pdb_atoms(path.read_text(errors="replace"))
+    except OSError:
+        return False
+    atoms, models, _ = read.value
+    return (not read.unread and models == 1 and len(atoms) == len(names)
+            and all((a.serial, a.name, a.element, a.resname) ==
+                    (i + 1, names[i], elements[i].upper(), resnames[i])
+                    for i, a in enumerate(atoms))
+            and np.allclose([a.xyz for a in atoms], positions, atol=.0005 + 1e-12, rtol=0))
+
+
 def rigid_transform(given: np.ndarray, placed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The proper rotation and the translation (Å) that carry ``given`` onto ``placed``,
     paired row for row; a cause where they are not one rigid motion within ``ROUNDING_A``,
@@ -258,7 +274,6 @@ def rigid_placement(ctx: ToolContext, run: Path, work_map: Path,
     ``rotation`` and ``translation`` (Å), and the script, which the step records among its
     inputs."""
     from myrmidon.engines import process
-    from myrmidon.engines.structure.prepare import parse_pdb_atoms
 
     given, placed = run / "given", run / "placed"
     given.mkdir(exist_ok=True)
@@ -276,7 +291,7 @@ def rigid_placement(ctx: ToolContext, run: Path, work_map: Path,
     if done.returncode != 0:
         raise RuntimeError(f"ChimeraX exited {done.returncode}: {done.stderr[-400:]}")
     out = {}
-    for name, (names, elements, xyz, _, heavy) in placements.items():
+    for name, (names, elements, xyz, resnames, heavy) in placements.items():
         saved = placed / f"{name}.pdb"
         _, fitted = _atoms(saved)
         if len(fitted) != len(heavy):
@@ -288,11 +303,12 @@ def rigid_placement(ctx: ToolContext, run: Path, work_map: Path,
             raise RuntimeError(f"{name}: {exc}") from exc
         # A rigid fit alone cannot detect an exchange of symmetric atoms.
         # Require the unique names and serials sent to the fitter in that order.
-        read = parse_pdb_atoms(saved.read_text(errors="replace"))
-        atoms, models, _ = read.value
-        identifiers = [(k, names[i], elements[i].upper()) for k, i in enumerate(heavy, 1)]
-        verified = (not read.unread and models == 1 and len({names[i] for i in heavy}) == len(heavy)
-                    and identifiers == [(a.serial, a.name, a.element) for a in atoms])
+        labels = [names[i] for i in heavy]
+        symbols = [elements[i] for i in heavy]
+        residues = [resnames[i] for i in heavy]
+        verified = (len(set(labels)) == len(heavy)
+                    and _written_order(given / saved.name, labels, symbols, xyz[heavy], residues)
+                    and _written_order(saved, labels, symbols, fitted, residues))
         out[name] = {"positions": xyz @ rotation.T + translation, "rotation": rotation,
                      "translation": translation, "verified_order": verified}
     return out, script
@@ -496,7 +512,10 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
         if not placed[name]["verified_order"]:
             continue
         candidate = made[name][0] if name in made else name
-        atom_names, _, _, resnames = read[candidate]
+        atom_names, elements, _, resnames = read[candidate]
+        if not _written_order(fitted[name], atom_names, elements, placed[name]["positions"],
+                              resnames):
+            continue
         source = sources[candidate]
         producer, supplied = parents[candidate]
         count = len(atom_names)

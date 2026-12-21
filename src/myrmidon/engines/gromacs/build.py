@@ -33,7 +33,7 @@ import re
 import shutil
 from collections import defaultdict, deque
 from collections.abc import Callable
-from itertools import islice
+from itertools import groupby, islice
 from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
@@ -380,7 +380,13 @@ def _converter_rows(index: str, elements: list[str], output: list[int],
 def _conversion_map(ctx, structure: Path, reorder: Path, manifest: Manifest,
                     output: Path, ignore_hydrogens: bool) -> AtomMapping | None:
     """Bind the indexed PDB rows to the converted block before any later copies."""
-    index = reorder.read_text(errors="replace")
+    # pdb2gmx writes a local index per chain to the same event-specific
+    # name. Earlier indices survive as GROMACS's numbered backups.
+    indices = []
+    while (backup := reorder.with_name(f"#{reorder.name}.{len(indices) + 1}#")).is_file():
+        indices.append(backup.read_text(errors="replace"))
+        backup.unlink()
+    indices.append(reorder.read_text(errors="replace"))
     reorder.unlink()
     source = artifact(ctx, structure, "structure")
     if source not in CALL_INPUTS.get() or manifest.status != "resolved":
@@ -435,9 +441,30 @@ def _conversion_map(ctx, structure: Path, reorder: Path, manifest: Manifest,
         return all(abs(x / 10 - y) <= unit / 2 + 1e-12
                    for x, y in zip(atom.xyz, positions[i], strict=True))
 
-    indexed = _converter_rows(index, [a.element for a in retained], eligible, matches)
-    if not indexed:
-        return None
+    if len(indices) == 1:
+        indexed = _converter_rows(indices[0], [a.element for a in retained], eligible, matches)
+        if not indexed:
+            return None
+    else:
+        segments = [list(group) for _, group in groupby(retained, key=lambda a: a.segment)]
+        components = [c for c in manifest.components if c.start <= converted.n_atoms]
+        if len(indices) != len(segments) or len(segments) != len(components):
+            return None
+        indexed = {}
+        offset = 0
+        for index, segment, comp in zip(indices, segments, components, strict=True):
+            if comp.molecule != f"Protein_chain_{segment[0].chain}" or comp.copies != 1:
+                return None
+            positions_in_chain = [i for i in range(comp.start, comp.end + 1) if i not in added]
+            local = _converter_rows(index, [a.element for a in segment], positions_in_chain,
+                                    lambda row, i, start=offset: matches(start + row, i))
+            if not local:
+                return None
+            indexed.update({i: [offset + r for r in group] for i, group in local.items()})
+            offset += len(segment)
+    # After placing every retained input, the remaining hydrogen rows are
+    # insertions, including those in a partially hydrogenated structure.
+    added = hydrogen.difference(indexed)
     rows = {i: [retained[r - 1].source_row for r in group] for i, group in indexed.items()}
     single = [rows[i][0] if i in rows and len(rows[i]) == 1 else None
               for i in range(1, converted.n_atoms + 1)]
