@@ -54,6 +54,7 @@ from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.collect import pending_lines
 from myrmidon.execution.jobs import billed_core_h, existing_jobstore
 from myrmidon.orchestration.chemical_state import harvest_chemical_state
+from myrmidon.orchestration.lab import _looking, render_attention, study_attention
 from myrmidon.orchestration.position import LedgerView
 
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)\s*([mhd])$")
@@ -301,15 +302,19 @@ def statusline(ws: Workspace) -> str:
     return " · ".join(parts)
 
 
+@_looking()
 def render_status(ws: Workspace, *, view=None, environment=None, environment_findings=(),
                   compute=None, attention=None) -> str:
     """Render the study's recorded evidence without polling jobs or reading this view."""
     from myrmidon.core.mandate import project_allowance, read_mandate
     from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobs import approval_spend
-    from myrmidon.orchestration.lab import render_attention, study_attention
     from myrmidon.orchestration.position import position, position_details
 
+    if attention is None:
+        attention = study_attention(ws)
+    if attention and attention[0].hides_study:
+        return render_attention(attention)
     ledger = LedgerView.read(ws)
     view = view if view is not None else position(ws, ledger)
     details = position_details(view)
@@ -335,8 +340,6 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
     else:
         lines.append("Ceiling: unavailable; mandate absent or unreadable.")
 
-    if attention is None:
-        attention = study_attention(ws)
     if attention:
         lines += ["", "## Waiting on the researcher", "", "```", render_attention(attention), "```"]
 
@@ -396,16 +399,34 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
     return '\n'.join(lines)
 
 
-def write_status(ws: Workspace, **kwargs) -> None:
+@_looking()
+def write_status(ws: Workspace, *, attention=None, **kwargs) -> None:
     """Replace the derived view atomically, leaving the old view intact on failure."""
-    text = render_status(ws, **kwargs)
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
+
+    target = ws.root / "STATUS.md"
+    if attention is None:
+        attention = study_attention(ws)
+    if attention and attention[0].hides_study:
+        return
+    mandate, spec = read_mandate(ws), read_protocol(ws)
+    pins = list(mandate.system_pins) if mandate else []
+    if spec:
+        pins.extend([*spec.system.files, *spec.pins()])
+    if target.is_symlink() or any(ws.resolve(pin.path).resolve() == target for pin in pins):
+        return
+    if any((ws.root / ref.path).resolve() == target for event in ws.ledger.events()
+           for ref in (*event.inputs, *event.outputs)):
+        return
+    text = render_status(ws, attention=attention, **kwargs)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=ws.root,
                                          prefix='.STATUS-', delete=False) as stream:
             temporary = Path(stream.name)
             stream.write(text)
-        os.replace(temporary, ws.root / 'STATUS.md')
+        os.replace(temporary, target)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

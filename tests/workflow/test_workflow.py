@@ -617,7 +617,7 @@ def test_a_spec_whose_estimate_its_ceiling_cannot_fund_stops_for_the_researcher_
 
     ctx, path = deposited_site_ctx, tmp_path / "spec.yaml"
     path.write_text(yaml.safe_dump({**SITE_SPEC, "budget": {"ceiling_core_h": 0.001}}))
-    result = WorkflowRunner("lead", ctx, transcript_dir=tmp_path / "sessions",
+    result = WorkflowRunner("lead", ctx, transcript_dir=ctx.workspace.state_dir / "sessions",
                             lead_completion_fn=scripted(), critic_completion_fn=scripted(),
                             spec=path).run(SITE_SPEC["aim"])
     ws = ctx.workspace
@@ -675,7 +675,7 @@ def test_a_researcher_proceeds_past_a_review_s_findings_only_by_accepting_them(
     from myrmidon.orchestration import pipeline
     from myrmidon.orchestration.report import mandate_report
 
-    ctx, eps = deposited_site_ctx, tmp_path / "eps"
+    ctx, eps = deposited_site_ctx, deposited_site_ctx.workspace.state_dir / "transcripts"
     _reviewed_spec(ctx, tmp_path / "spec.yaml", eps, says("revise", "one start is too few"))
     sign(ctx)
     held = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
@@ -1178,7 +1178,8 @@ def _baseline_ran(ws_ctx, tmp_path, monkeypatch, critic=None):
 
     ws_ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
         FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
-    ctx, path, eps = _site(ws_ctx, deposited=True), tmp_path / "spec.yaml", tmp_path / "eps"
+    ctx, path = _site(ws_ctx, deposited=True), tmp_path / "spec.yaml"
+    eps = ctx.workspace.state_dir / "transcripts"
     path.write_text(yaml.safe_dump(BASELINE_SPEC))
     WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
                    critic_completion_fn=critic or scripted(says("approve")), spec=path

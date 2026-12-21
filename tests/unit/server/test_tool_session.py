@@ -580,3 +580,24 @@ def test_assignment_hashes_mandate_before_preview(ws_ctx):
         "text": written.text})
     data = original.model_dump_json().encode()
     assert receipt["result_sha256"] == hashlib.sha256(data).hexdigest()
+
+
+@pytest.mark.parametrize("sealed", [False, True])
+def test_assignment_status_digest_excludes_workflow_stop(ws_ctx, sealed):
+    import hashlib
+
+    from myrmidon.orchestration.roles import Journal
+
+    ws = ws_ctx.workspace
+    journal = Journal(ws.state_dir / "transcripts" / "lead.jsonl")
+    work = replace(task(ws_ctx, "lead"), journal=journal, runner_info={"runner": "scripted"})
+    with tool_session(ws_ctx, work, Event()) as request:
+        before = request.channel.call("study_status", {})
+        journal.emit("phase", phase="needs_researcher", blocker="Select the interval")
+        if sealed:
+            ws.restrict_access((str(journal.path),), blinded=False)
+        after = request.channel.call("study_status", {})
+    assert before.ok and after.ok and not before.console["attention"] and after.console["attention"]
+    before.freshness = after.freshness
+    data = before.model_dump_json().encode()
+    assert journal.events()[-1]["result_sha256"] == hashlib.sha256(data).hexdigest()

@@ -26,7 +26,7 @@ from myrmidon.core.simulation import CriteriaSet, read_protocol
 from myrmidon.core.studies import record_decision
 from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
-from myrmidon.core.workspace import PROTOCOL_FILE
+from myrmidon.core.workspace import INBOX_FILENAME, PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.execution import jobs
 from myrmidon.execution.jobstore import open_jobstore
@@ -1938,6 +1938,9 @@ class Conductor:
 
             try:
                 result.attention = study_attention(self.ctx.workspace, journal=self.journal.path)
+                if result.blocker and any(i.kind == "sealed" and i.source != INBOX_FILENAME
+                                          for i in result.attention):
+                    result.blocker = result.attention[0].subject
                 environment = engine_environment(self.ctx.engines)
                 write_status(self.ctx.workspace, compute=self.ctx.config.compute,
                              attention=result.attention, environment=environment.value,
