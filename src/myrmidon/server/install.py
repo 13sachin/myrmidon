@@ -245,7 +245,8 @@ def _where(desc: ClientDescriptor) -> str:
 def codex_server(entry: dict, name: str = SERVER_NAME) -> str:
     """The stdio bridge in Codex's MCP table, shared by manual and session configs."""
     return (f"[mcp_servers.{name}]\ncommand = {json.dumps(entry['command'])}\n"
-            f"args = {json.dumps(entry['args'])}")
+            f"args = {json.dumps(entry['args'])}\n"
+            f"tool_timeout_sec = {entry['timeout']}")
 
 
 def show(client: str, name: str = SERVER_NAME) -> str:

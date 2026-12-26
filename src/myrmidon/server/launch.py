@@ -396,6 +396,9 @@ def _client_state(desc: ClientDescriptor, runtime: Path) -> dict[str, str]:
         if desc.key == "claude":
             return {desc.state_env: str(state), "ANTHROPIC_BASE_URL": base,
                     "CLAUDE_CODE_OAUTH_TOKEN": relay["token"]}
+        # Codex asks before each MCP call and cancels it when nobody can answer. The server
+        # holds every call to the mandate, and no tool of it approves one, so this session's
+        # own config, and no other server or file, lets the calls through.
         (state / "config.toml").write_text(
             f"""model_provider = "myrmidon"
 [model_providers.myrmidon]
@@ -408,6 +411,7 @@ supports_websockets = false
 
 {codex_server(client_entry(desc))}
 env_vars = ["{PORT_ENV}", "{TOKEN_ENV}"]
+default_tools_approval_mode = "approve"
 """)
         return {desc.state_env: str(state), "MYRMIDON_RELAY_TOKEN": relay["token"]}
     if not (desc.state_env and desc.state_dir):
@@ -432,6 +436,19 @@ def _found_engines(runtime: Path) -> tuple[Path, ...]:
         return tuple(Path(p) for p in json.loads((runtime / "engines.json").read_text()))
     except (OSError, ValueError):
         return ()
+
+
+def _release_of(binary: Path, manifest: str) -> Path | None:
+    """The standalone release holding ``binary``, resolved: the directory whose ``manifest``
+    names it as the entry point. Its helper programs lie beside it."""
+    for parent in binary.parents if manifest else ():
+        try:
+            entry = json.loads((parent / manifest).read_text())["entrypoint"]
+            if (parent / entry).resolve() == binary:
+                return parent
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
 
 
 def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Path,
@@ -484,7 +501,7 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     binary_path = Path(binary)
     install = ()
     if desc.subscription:
-        # A standalone executable owns no siblings. Only a package boundary identifies
+        # A lone executable owns no siblings. Only a package or release boundary identifies
         # supporting files reached through a link from the command directory.
         binary_path = binary_path.resolve()
         for parent in binary_path.parents:
@@ -492,6 +509,9 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
                     and (parent / "package.json").is_file()):
                 install = (narrowest(parent, binary_path),)
                 break
+        else:
+            if release := _release_of(binary_path, desc.release_manifest):
+                install = (narrowest(release, binary_path),)
     elif installed := shutil.which(desc.binary or ""):
         directory = Path(installed).parent
         install = (narrowest(directory.parent, directory),)

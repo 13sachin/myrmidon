@@ -28,6 +28,9 @@ ConfigFormat = Literal["mcp-json", "codex-toml", "goose-yaml", "hermes-yaml"]
 #: A ``flag_map`` value meaning "passed as a positional argument".
 POSITIONAL: tuple[str, ...] = ()
 
+#: Seconds a client waits on one tool call: longer than ``job_status``'s longest wait (600 s).
+TOOL_TIMEOUT_S = 660
+
 
 @dataclass(frozen=True)
 class ClientDescriptor:
@@ -48,6 +51,7 @@ class ClientDescriptor:
     headless_args: tuple[str, ...] = ()
     subscription: bool = False  # relay login and fresh state under enforce
     npm_package: str = ""  # package containing the executable and its supporting files
+    release_manifest: str = ""  # JSON at a standalone release's root, naming its ``entrypoint``
     #: launch option -> the client's spelling; ``POSITIONAL`` for a bare argument; an
     #: absent option is unsupported and the launcher says so (``unsupported`` names the
     #: client's own way of doing it, when it has one).
@@ -132,7 +136,8 @@ register(ClientDescriptor(
     flag_map={"model": ("--model",), "prompt": POSITIONAL},
     launch_subcommand=("--no-daemon",), headless_args=("exec", "--skip-git-repo-check"),
     nested_env="CODEX_THREAD_ID", subscription=True, state_env="CODEX_HOME",
-    npm_package="@openai/codex",
+    npm_package="@openai/codex", release_manifest="codex-package.json",
+    entry_extra={"timeout": TOOL_TIMEOUT_S},
     next_hint="Next: sign in with `codex login -c cli_auth_credentials_store=file`, "
               "then run `myrmidon client --client codex` here.",
 ))
@@ -183,7 +188,7 @@ register(ClientDescriptor(
     # declares them to the model like its own tools, which the gates and the guidance
     # assume. Its per-request timeout defaults to 60 s, under `job_status`'s longest
     # wait (600 s), which would be cut off mid-wait
-    entry_extra={"exposure": "direct", "timeout": 660},
+    entry_extra={"exposure": "direct", "timeout": TOOL_TIMEOUT_S},
     # Measured MCP text boundary: 20480 UTF-8 bytes survive intact.
     server_args=('--delivery-limit', '20480', '--delivery-unit', 'bytes'),
     binary="pi", bin_env="MYRMIDON_PI_BIN",
@@ -251,7 +256,7 @@ register(ClientDescriptor(
     # no project_config: one hermes gateway discovers the servers once for every session,
     # whatever directory each was started in, so there is no project scope to write
     # hermes gives an MCP server 120 s per tool call, under `job_status`'s longest wait
-    entry_extra={"timeout": 660},
+    entry_extra={"timeout": TOOL_TIMEOUT_S},
     binary="hermes", bin_env="MYRMIDON_HERMES_BIN",
     install_hint=("Hermes is not installed, or not on PATH. Install it "
                   "(https://github.com/NousResearch/hermes-agent; `./setup-hermes.sh`), or "
