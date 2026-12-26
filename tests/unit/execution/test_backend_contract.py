@@ -382,7 +382,7 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
 
     # a scheduler that answers without knowing the job is an observation that counts toward
     # ending it; a record the backend cannot read is a failed refresh
-    assert unread_outcome == ((JobState.UNKNOWN, True, "observed") if name == "slurm"
+    assert unread_outcome == ((JobState.UNKNOWN, True, "observed") if allocation.batch
                               else (JobState.RUNNING, False, "failed"))
 
 
