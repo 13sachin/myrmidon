@@ -101,10 +101,14 @@ def test_a_confined_child_sends_no_udp_datagram(tmp_path):
 @kernel
 @pytest.mark.skipif(shutil.which("squeue") is None, reason="no scheduler client on this machine")
 def test_a_confined_child_reaches_no_scheduler(tmp_path):
-    found = confined(tmp_path, Allowlist(),
-                     f"print(subprocess.run([{shutil.which('squeue')!r}, '-h'], "
-                     "capture_output=True, timeout=30).returncode)")
-    assert found != 0
+    # a client outside the system directories is refused at its start, one inside them runs
+    # and fails to reach the scheduler
+    started, code = confined(tmp_path, Allowlist(), f"""
+codes = []
+started = attempt(lambda: codes.append(subprocess.run(
+    [{shutil.which('squeue')!r}, '-h'], capture_output=True, timeout=30).returncode))
+print(json.dumps([started, codes[0] if codes else None]))""")
+    assert started == errno.EACCES or (started == 0 and code != 0)
 
 
 @kernel
