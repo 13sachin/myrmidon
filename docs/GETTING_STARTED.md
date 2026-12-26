@@ -268,6 +268,11 @@ The following command uses a server offering `study-model`.
 myrmidon workflow "Prepare and review the study" --runner pi --endpoint research --model study-model --max-turns 40
 ```
 
+The command first names its study on stderr as `new` or `existing`. A project
+without studies gets a new one. If the project already holds studies, the command
+lists them and exits 2 until you name one with `--study`. To start another, run
+`myrmidon study create NAME --description "..."` and pass that name.
+
 Each assignment starts a fresh offline RPC process. Only the scoped MCP tools
 and the metered route are available. Pi's own tools, project context, user
 plugins, automatic retries and compaction are disabled. The normal workflow

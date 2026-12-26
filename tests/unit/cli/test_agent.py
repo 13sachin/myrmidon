@@ -212,7 +212,7 @@ def test_workflow_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_p
         monkeypatch, tmp_path, ["--study", str(ws_ctx.workspace.root), *args],
         *[r if callable(r) else FakeMessage(content=r) for r in replies],
         command=("workflow", "a question"))
-    printed = json.loads(out.output)
+    printed = json.loads(out.stdout)
     assert (out.exit_code, printed["status"], printed["awaits_approval"],
             printed["workspace"]) == (code, status, not held, str(ws_ctx.workspace.root))
     assert (printed["guided"], printed["report_status"]) == read
@@ -231,13 +231,45 @@ def test_workflow_creates_a_study_for_a_fresh_project(monkeypatch, tmp_path):
     out = _scripted_run(monkeypatch, tmp_path, ["--max-turns", "0"],
                         command=("workflow", question))
     assert out.exit_code == 1, out.output
-    printed = json.loads(out.output)
+    printed = json.loads(out.stdout)
     ws = Workspace.open(Path(printed["workspace"]))
+    assert f"study: {ws.root} (new)" in out.stderr
     assert ws.meta["description"] == question
     assert Path(ws.origin) == tmp_path
     assert active_workspace_path(tmp_path / "studies", tmp_path) == ws.root
     created, = [e for e in ws.ledger.events() if e.tool == "study_create"]
     assert (created.ok, created.params["description"]) == (True, question)
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_workflow_asks_which_study_when_the_project_holds_some(monkeypatch, tmp_path, active):
+    from myrmidon.core.studies import iter_workspaces, mark_active
+    from myrmidon.core.tool import ToolContext
+    from myrmidon.core.workspace import Workspace
+
+    root = tmp_path / "studies"
+    held = [Workspace.create(root / name, name, f"What does {name} show?", origin=tmp_path).root
+            for name in ("binding", "folding")]
+    monkeypatch.chdir(tmp_path)
+    if active:
+        mark_active(ToolContext(config=MyrmidonConfig(studies_root=str(root))),
+                    Workspace.open(held[0]))
+
+    def unexpected(**kwargs):
+        pytest.fail("no model is called before a study is chosen")
+
+    out = _scripted_run(monkeypatch, tmp_path, [], unexpected, command=("workflow", "A question"))
+    assert out.exit_code == 2, out.output
+    for shown in ("binding", "What does folding show?", f"--study {root}/", "study create"):
+        assert shown in out.output
+    assert list(iter_workspaces(root)) == held
+    assert not any(list(Workspace.open(path).ledger.events()) for path in held)
+
+    named = _scripted_run(monkeypatch, tmp_path, ["--study", "folding", "--max-turns", "0"],
+                          command=("workflow", "A question"))
+    assert named.exit_code == 1, named.output
+    assert f"study: {held[1]} (existing)" in named.stderr
+    assert list(iter_workspaces(root)) == held
 
 
 @pytest.mark.parametrize("overrides,critic,operator", [
@@ -281,7 +313,7 @@ def test_workflow_role_overrides_and_telemetry(
     command = ("workflow", "Which atoms hold the ion?")
     out = _scripted_run(monkeypatch, tmp_path, args, model, command=command)
     assert out.exit_code == 0, out.output
-    first = json.loads(out.output)
+    first = json.loads(out.stdout)
     assert first["status"] == "completed"
     routed_critic = (critic[0], f"https://{critic[1]}.invalid/v1" if critic[1] else None)
     lead = ("fake", "https://lead.invalid/v1")
@@ -310,7 +342,7 @@ def test_workflow_role_overrides_and_telemetry(
 
     resumed = _scripted_run(monkeypatch, tmp_path, [*args, "--resume"], unexpected, command=command)
     assert resumed.exit_code == 0, resumed.output
-    restored = json.loads(resumed.output)
+    restored = json.loads(resumed.stdout)
     assert restored["status"] == "completed"
     assert restored["report_status"] == "current"
     assert restored["lead_episodes"] == restored["verdicts"] == []
@@ -372,7 +404,7 @@ def test_workflow_selects_only_qualified_runners(monkeypatch, tmp_path):
 
     out = _scripted_run(monkeypatch, tmp_path, ["--runner", "native", "--endpoint", "none"],
                         FakeMessage(content="Stopped."), command=("workflow", "A question"))
-    assert json.loads(out.output)["roles"]["lead"]["model"] == "fake"
+    assert json.loads(out.stdout)["roles"]["lead"]["model"] == "fake"
     other = CliRunner().invoke(app, ["workflow", "A question", "--runner", "cursor"])
     assert other.exit_code == 2
 

@@ -125,7 +125,7 @@ def ledger(ws):
 
 
 def command_result(output, root):
-    result = json.loads(output.output)
+    result = json.loads(output.stdout)
     assert result["workspace"] == str(root)
     result["workspace"] = "<study>"
     return {"exit_code": output.exit_code, "result": result}

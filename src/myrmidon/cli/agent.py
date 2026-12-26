@@ -285,12 +285,12 @@ def _workflow_counts(ws):
 @app.command("workflow", hidden=True)
 def agent_workflow(
     question: str = typer.Argument("", help="the study's question; with --spec, its aim; "
-                                   "a study is made when none is open"),
+                                   "a study is made when the project holds none"),
     runner: Literal["native", "pi"] = typer.Option(
         "native", "--runner", help="Run each role natively or in a confined Pi RPC session."),
     spec: str = typer.Option("", "--spec", help="a study spec (spec.yaml): build the study "
                              "it states in the lead's place, review it, and stop for the "
-                             "approval; a study is made when none is open"),
+                             "approval; a study is made when the project holds none"),
     resume: bool = typer.Option(False, "--resume", help="carry on the study's workflow from "
                                 "the researcher's approval of its mandate"),
     reply: str = typer.Option("", "--reply", help="with --resume, your reply to the review "
@@ -306,13 +306,14 @@ def agent_workflow(
     operator_endpoint: str = typer.Option("", help="endpoint for a stopped stage's diagnostic, "
                                           "or 'none' to use the model provider directly"),
     max_turns: int = typer.Option(40),
-    study: str = typer.Option("", "--study", help="study to work in (default: active)"),
+    study: str = typer.Option("", "--study", help="study to work in; needed when the "
+                              "project holds studies (with --resume, default: active)"),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),
     mock: bool = typer.Option(False, "--mock", help="prepare with this machine's engines and "
                               "simulate every booked run: nothing is booked"),
 ) -> None:
     """One study from its question to its report, unattended, between two independent
-    reviews (for scripts).
+    reviews (for scripts). The study it works in, new or existing, is named on stderr first.
 
     A lead session prepares the study and a fresh critic reviews the proposal; the run ends
     there for the researcher to approve the mandate. With --resume the lead carries on to a
@@ -349,8 +350,9 @@ def agent_workflow(
     chosen = agent_endpoint(endpoint)
     model = agent_model(model, chosen)
     try:
-        ctx = loop_context(study, config, mock) if resume \
+        ctx, standing = (loop_context(study, config, mock), "existing") if resume \
             else _workflow_context(question, spec, study, config, mock)
+        typer.echo(f"study: {ctx.workspace.root} ({standing})", err=True)
         if spec and not question:
             from myrmidon.core.study_spec import read_spec
 
@@ -397,15 +399,28 @@ def agent_workflow(
 
 
 def _workflow_context(question: str, spec: str, study: str, config: str, mock: bool):
-    """The study named or open, else one made for the question or spec, with its booked
-    runs simulated when asked."""
-    from myrmidon.core.studies import free_name, studies_dir
+    """The study named, else one made for the question or spec in a project that holds none,
+    with its booked runs simulated when asked; and whether it is new or existing. A project
+    that holds studies is asked which one: the active one may not be the one meant."""
+    from myrmidon.core.studies import free_name, project_dir, studies_dir
     from myrmidon.core.study_spec import read_spec
     from myrmidon.execution.simulated import simulated_runs
+    from myrmidon.orchestration.lab import render_cards, study_cards
     from myrmidon.orchestration.study import StudyCreateRequest, create_study
 
     stated = read_spec(Path(spec)) if spec else None
     ctx = agent_context(study, config=config_file(config))
+    root = studies_dir(ctx)
+    if not study and (held := study_cards(
+            root, origin=str(project_dir()), ctx=ctx,
+            active=ctx.workspace.root if ctx.workspace else None)):
+        typer.echo(f"error: this project already holds studies under {root}; say which to use")
+        typer.echo(render_cards(held))
+        typer.echo(f"  --study {root}/NAME   — work in one of them\n"
+                   "  myrmidon study create NAME --description '…', then --study NAME   "
+                   "— start a new one")
+        raise typer.Exit(2)
+    standing = "existing" if ctx.workspace else "new"
     if ctx.workspace is None:
         if stated is not None:
             name = "-".join(filter(None, [(stated.system.source.pdb or "").lower(),
@@ -414,7 +429,6 @@ def _workflow_context(question: str, spec: str, study: str, config: str, mock: b
             description = stated.aim
         else:
             name = "workflow"
-            root = studies_dir(ctx)
             if (root / name).exists():
                 name = free_name(root, name)
             description = question
@@ -422,7 +436,7 @@ def _workflow_context(question: str, spec: str, study: str, config: str, mock: b
         if not made.ok:
             typer.echo(f"error: {made.summary}")
             raise typer.Exit(2)
-    return simulated_runs(ctx) if mock else ctx
+    return simulated_runs(ctx) if mock else ctx, standing
 
 
 def agent_model(model: str, endpoint: str | None, remember: bool = True) -> str:
