@@ -456,6 +456,23 @@ def test_no_call_starts_after_a_ceiling(ws_ctx, endpoint, external, limits, toke
     assert settled.get("overshoot", {}).get(reason) == overshoot
 
 
+def test_a_review_answers_on_its_last_call(ws_ctx, endpoint, external):
+    """A reviewer that would read on until its calls are spent still gives its decision."""
+    verdict = '{"decision": "approve", "issues": []}'
+
+    def reads_on(handler):
+        asked = endpoint.requests[-1]
+        return [said(verdict) if asked.get("tool_choice") == "none" else {
+            **call("study_status", {}), "call_id": f"c-{len(endpoint.requests)}"}]
+
+    endpoint.replies += [reads_on] * 4
+    work = Assigned(ws_ctx, external, model_calls=3)
+    work.task = replace(work.task, review_digest="d")
+    result = work.result()
+    assert (result.outcome, result.final_text, result.calls) == ("completed", verdict, 3)
+    assert [offered(r) for r in endpoint.requests] == [offered(endpoint.requests[0])] * 3
+
+
 @pytest.mark.parametrize("end,stated", [
     ("response.incomplete", True), ("response.failed", True), ("response.failed", False)])
 def test_reply_that_ends_early_is_charged_its_usage(ws_ctx, endpoint, external, end, stated):

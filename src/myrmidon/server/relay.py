@@ -246,6 +246,8 @@ class AssignmentMeter:
                                   if own == data["tools"]), None)
             if sent["tools"] is None:
                 raise ValueError
+            if self._closing():
+                sent["tool_choice"] = "none"
         sent[key] = output
         for usage in _shape(data.get("stream_options", {}), {"include_usage"}).values():
             _choice(usage, (False, True))
@@ -255,6 +257,12 @@ class AssignmentMeter:
                 sent["stream_options"] = {"include_usage": True}
         return self.hold(self.input_bound(sent), output,
                          trace=self._trace(sent["messages"], sent.get("tools", []))), sent
+
+    def _closing(self) -> bool:
+        """Whether the next call is the last a review has: it is kept for the decision, which
+        a model still reading would otherwise never give."""
+        return bool(self.request.review_digest) and (
+            self.usage["model_calls"] + 1 >= self.request.limits.model_calls)
 
     def _trace(self, messages: list, tools: list) -> dict:
         def digest(value):
@@ -324,6 +332,8 @@ class AssignmentMeter:
         for key, value in data.items():
             if key in _SETTINGS:
                 sent[key] = _SETTINGS[key](value)
+        if self._closing():
+            sent["tool_choice"] = "none"
         self._turned_away(replies)
         size = len(json.dumps(sent).encode()) - sum(len(i["image_url"]) for i in images)
         # The input only grows, so what was measured is kept and the bytes added are bounded.
