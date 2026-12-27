@@ -117,9 +117,23 @@ _SUBSCRIPTION_PATHS = {
 _RESPONSE_FIELDS = {"model", "input", "instructions", "tools", "tool_choice",
                     "parallel_tool_calls", "reasoning", "store", "stream", "include",
                     "prompt_cache_key", "text", "client_metadata"}
-#: what may follow the opening: the model's own replies and the results of its calls
-_REPLY_ITEMS = {"reasoning", "function_call", "function_call_output", "custom_tool_call",
-                "custom_tool_call_output"}
+#: what may follow the opening, by type, and the keys each may carry beside its type: the
+#: model's own replies and the results of its calls
+_REPLY_ITEMS = {
+    "reasoning": {"id", "summary", "content", "encrypted_content", "status"},
+    "function_call": {"id", "call_id", "name", "arguments", "status"},
+    "custom_tool_call": {"id", "call_id", "name", "input", "status"},
+    "function_call_output": {"id", "call_id", "output", "status"},
+    "custom_tool_call_output": {"id", "call_id", "output", "status"},
+    "message": {"id", "role", "content", "phase", "status"},
+}
+#: the keys of an item that hold a string where they are given
+_TEXT_KEYS = ("id", "call_id", "name", "status", "phase")
+#: the opening items: the tools, the instructions and the task
+_LISTED = {"type", "tools", "id", "role"}
+_OPENING = {"type", "role", "content", "id"}
+#: how a request may let the model choose among the role's tools
+_TOOL_CHOICES = ("auto", "none", "required")
 #: the tools whose calls read a study and leave it where it was
 _LOOKS = frozenset({
     "study_open", "mandate_show", "protocol_preview", "session_summary", "doctor",
@@ -166,9 +180,11 @@ class AssignmentMeter:
     """Hold each inference before dispatch. Only a complete provider count releases it."""
 
     def __init__(self, request: RoleRequest, journal: Journal, cancel: threading.Event,
-                 input_bound: Callable[[dict], int] | None = None):
+                 input_bound: Callable[[dict], int] | None = None, effort: str | None = None):
         self.request, self.journal, self.cancel = request, journal, cancel
         self.input_bound = input_bound
+        self.effort = effort  # the reasoning effort a Responses request names
+        self.made: set[str] = set()  # the call ids of the calls the endpoint made
         self.closed = False
         self.limit = ""
         self.failure = ""  # why the route refused the assignment, for a reason no cap states
@@ -243,18 +259,26 @@ class AssignmentMeter:
     def reserve_response(self, data: dict) -> int | None:
         """Validate a Responses request and reserve its input and ``DEFAULT_OUTPUT``.
 
-        The client must offer the role's tools by name and nothing else. It may simplify
-        their schemas and resize or drop an image, so the assignment's own go to the model."""
+        The client must offer the role's tools by name and nothing else, at the role's
+        reasoning effort. It may simplify their schemas and resize or drop an image, so the
+        assignment's own go to the model. Each later item is one of the shapes the model's
+        turns leave (``_REPLY_ITEMS``), and carries text alone: no item asks the endpoint to
+        fetch, search or read anything outside the assignment."""
         request, items = self.request, data["input"]
         tools, instructions = data.get("tools") or [], data.get("instructions") or ""
         if not tools and items[0]["type"] == "additional_tools":
-            tools, items = items[0]["tools"], items[1:]
+            listed, items = _shape(items[0], _LISTED), items[1:]
+            tools = listed["tools"]
+            if listed.get("role", "developer") != "developer":
+                raise ValueError
         if not instructions and items[0].get("role") == "developer":
-            (part,), items = items[0]["content"], items[1:]
-            instructions = part["text"]
+            (part,), items = _shape(items[0], _OPENING, "message")["content"], items[1:]
+            instructions = _shape(part, {"type", "text"}, "input_text")["text"]
         if len(tools) == 1 and tools[0]["type"] == "namespace":
-            tools = tools[0]["tools"]
-        task, *images = items[0]["content"]
+            tools = _shape(tools[0], {"type", "name", "description", "tools"})["tools"]
+        task, *images = _shape(items[0], _OPENING, "message")["content"]
+        _shape(task, {"type", "text"}, "input_text")
+        reasoning = _shape(data.get("reasoning", {}), {"effort", "summary", "context"})
         if (data.keys() - _RESPONSE_FIELDS or data["model"] != request.model_route
                 or data.get("store") is not False or data.get("stream") is not True
                 or [(t["type"], t["name"]) for t in tools] != [
@@ -262,15 +286,27 @@ class AssignmentMeter:
                 or instructions != request.instructions
                 or items[0].get("role") != "user" or task["text"] != request.task
                 or len(images) != len(request.attachments)
-                or any(i["type"] not in _REPLY_ITEMS and i.get("role") != "assistant"
-                       for i in items[1:])):
+                # an image the client could not read it replaces with a note: either is
+                # replaced by the assignment's own below
+                or any(i.get("type") not in ("input_image", "input_text") for i in images)
+                or data.get("tool_choice", "auto") not in _TOOL_CHOICES
+                or reasoning.get("effort") != self.effort
+                or not set(data.get("include", [])) <= {"reasoning.encrypted_content"}
+                or _shape(data.get("text", {}), {"verbosity"}).get("verbosity", "low") not in (
+                    "low", "medium", "high")
+                or type(data.get("parallel_tool_calls", False)) is not bool
+                or type(data.get("prompt_cache_key", "")) is not str
+                or any(type(v) is not str for v in data.get("client_metadata", {}).values())):
             raise ValueError
+        offered = {t["function"]["name"] for t in request.tools}
+        for item in items[1:]:
+            self._reply_item(item, offered)
         tools[:] = [{"type": "function", "strict": False, **t["function"]}
                     for t in request.tools]
         self._turned_away(items[1:])
         images = [{"type": "input_image", "image_url": part["image_url"]["url"]}
                   for part in self.opening[1]["content"][1:]]
-        items[0]["content"] = [task, *images]
+        items[0]["content"] = [{"type": "input_text", "text": request.task}, *images]
         size = len(json.dumps(data).encode()) - sum(len(i["image_url"]) for i in images)
         # The input only grows, so what was measured is kept and the bytes added are bounded.
         before, tokens = self._measured
@@ -280,6 +316,42 @@ class AssignmentMeter:
         call = self.hold(prompt, DEFAULT_OUTPUT, trace=self._trace(items, tools))
         self._size = size
         return call
+
+    def _reply_item(self, item: dict, offered: set[str]) -> None:
+        """Refuse an item after the opening unless it has a shape ``_REPLY_ITEMS`` lists,
+        with text where it has content. A call names a tool the role is given, or is one
+        the endpoint made."""
+        kind = item["type"]
+        _shape(item, _REPLY_ITEMS[kind] | {"type"})
+        if any(type(item[key]) is not str for key in _TEXT_KEYS if key in item):
+            raise ValueError
+        if kind == "reasoning":
+            for part in item.get("summary", []):
+                _shape(part, {"type", "text"}, "summary_text")
+            for part in item.get("content") or []:
+                _shape(part, {"type", "text"}, "reasoning_text")
+            if type(item.get("encrypted_content") or "") is not str:
+                raise ValueError
+        elif kind in ("function_call", "custom_tool_call"):
+            body = item["arguments" if kind == "function_call" else "input"]
+            if type(body) is not str or (item["name"] not in offered
+                                         and item["call_id"] not in self.made):
+                raise ValueError
+        elif kind.endswith("_output"):
+            output = item["output"]
+            if type(item["call_id"]) is not str or (type(output) is not str and not all(
+                    type(_shape(part, {"type", "text"}, "input_text")["text"]) is str
+                    for part in output)):
+                raise ValueError
+        else:
+            if item["role"] != "assistant":
+                raise ValueError
+            for part in item["content"]:
+                if _shape(part, {"type", "text", "refusal", "annotations"})["type"] not in (
+                        "output_text", "refusal") or part.get("annotations", []) != []:
+                    raise ValueError
+                if type(part.get("text", part.get("refusal"))) is not str:
+                    raise ValueError
 
     def _turned_away(self, items: list) -> None:
         """Note each new call of a tool the role is not given: its client answered it
@@ -397,6 +469,15 @@ class AssignmentMeter:
                 reasoning = said.get("reasoning_tokens", 0)
                 self._previous = prompt + output - reasoning if measured else 0
                 self.final_text = answer if 200 <= status < 300 else None
+
+
+def _shape(value, keys: set[str], kind: str | None = None) -> dict:
+    """``value`` when it is an object of no keys but ``keys`` (and of the type ``kind`` where
+    given); else ValueError."""
+    if not isinstance(value, dict) or value.keys() - keys or (
+            kind is not None and value.get("type") != kind):
+        raise ValueError
+    return value
 
 
 def advances(tool: str, kind: str, ok: bool) -> bool:
@@ -836,13 +917,20 @@ class _ToolCallStream:
 
 
 class _ResponseStream:
-    """A Responses stream passed on event by event. Its last event is held for ``close``, so
-    that the call is settled before the client learns that it ended."""
+    """A Responses stream passed on event by event. Its last event (the response completed,
+    failed or incomplete) is held for ``close``, so that the call is settled before the
+    client learns that it ended. The usage that event states is what the call is charged;
+    an end that states none leaves the call unreported, charged what it held."""
+
+    _ENDS = ("response.completed", "response.failed", "response.incomplete")
 
     def __init__(self):
         self.pending = self.event = self.last = b""
         self.usage: dict = {}
         self.answer: str | None = None
+        self.ended = False
+        #: the call ids of the calls the endpoint made, which the next request may carry
+        self.made: set[str] = set()
         self._texts: list[tuple[str, str]] = []
         self._calls = False
 
@@ -854,7 +942,7 @@ class _ResponseStream:
             if line.startswith(b"data:"):
                 self._read(json.loads(line[5:]))
             if not line.strip():
-                if self.usage:
+                if self.ended:
                     self.last = self.event
                 else:
                     out += self.event
@@ -870,16 +958,23 @@ class _ResponseStream:
             if item["type"] == "message":
                 self._texts.append((item.get("phase") or "", "".join(
                     part.get("text", "") for part in item["content"])))
-            self._calls |= item["type"].endswith("_call")
-        elif data["type"] == "response.completed":
-            usage = data["response"]["usage"]
-            self.usage = {
-                "prompt_tokens": usage["input_tokens"],
-                "completion_tokens": usage["output_tokens"],
-                "total_tokens": usage["total_tokens"],
-                "cached_tokens": (usage.get("input_tokens_details") or {}).get("cached_tokens")}
+            if item["type"].endswith("_call"):
+                self._calls = True
+                if isinstance(item.get("call_id"), str):
+                    self.made.add(item["call_id"])
+        elif data["type"] in self._ENDS:
+            self.ended = True
+            usage = data["response"].get("usage")
+            if isinstance(usage, dict):
+                stated = {
+                    "prompt_tokens": usage.get("input_tokens"),
+                    "completion_tokens": usage.get("output_tokens"),
+                    "total_tokens": usage.get("total_tokens"),
+                    "cached_tokens": (usage.get("input_tokens_details") or {}).get(
+                        "cached_tokens")}
+                self.usage = {k: v for k, v in stated.items() if v is not None}
             final = [text for phase, text in self._texts if phase != "commentary"]
-            if self._texts and not self._calls:
+            if data["type"] == "response.completed" and self._texts and not self._calls:
                 self.answer = "\n\n".join(final or [text for _, text in self._texts])
 
 
@@ -1071,6 +1166,7 @@ class _Handler(BaseHTTPRequestHandler):
             meter.failure = "ASSIGNMENT_SCOPE"
             self._refuse(403, "ASSIGNMENT_SCOPE", "Request outside the assignment")
             return
+        refused = []  # whether the endpoint refused the login for this request
 
         def send():
             self.reported = {}
@@ -1084,7 +1180,9 @@ class _Handler(BaseHTTPRequestHandler):
                 status, _, end = self._send(*request)
             if status == 401 and relay.subscription:
                 meter.failure = LOGIN_REFUSED
+                refused.append(status)
             if responses:
+                meter.made |= self.stream.made
                 return status, self.stream.usage, self.stream.answer, end
             complete = end and self.finished and self.done
             return status, self.reported if complete else {}, self.answer if complete else None, end
@@ -1095,8 +1193,8 @@ class _Handler(BaseHTTPRequestHandler):
                 end()
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
-        elif meter.failure:
-            self._refuse(403, "LOGIN_REFUSED", meter.failure)
+        elif refused:
+            self._refuse(403, "LOGIN_REFUSED", LOGIN_REFUSED)
         elif meter.limit:
             try:
                 self._refuse(429, meter.limit, "Assignment allowance exhausted")
@@ -1193,7 +1291,7 @@ class _Handler(BaseHTTPRequestHandler):
         import httpx
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
-        if self.relay.meter and not self.relay.subscription:
+        if self.relay.meter:  # an assignment's client says nothing to the endpoint but its body
             headers = {"Content-Type": "application/json"}
         secret = self.relay.keys.get(name, "")
         if self.relay.subscription:

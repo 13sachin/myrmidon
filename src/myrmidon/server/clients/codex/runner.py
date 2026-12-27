@@ -189,7 +189,7 @@ class Codex:
 
     def run(self, request: RoleRequest, cancel: Event) -> RoleResult:
         request = replace(request, model_route=self.model)
-        meter = AssignmentMeter(request, request.journal, cancel)
+        meter = AssignmentMeter(request, request.journal, cancel, effort=self.effort)
         token = secrets.token_urlsafe()
         relay = Relay({}, {}, token, "", Ceiling(0, 0), meter=meter)
         try:

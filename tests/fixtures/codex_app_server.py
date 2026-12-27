@@ -70,7 +70,8 @@ def turn(thread, given):
                 *({"type": "input_image", "image_url": i["url"]} for i in images)]}]
     names = [t["name"] for t in tools]
     while True:
-        reply = infer({"model": thread["model"], "store": False, "stream": True, "input": [
+        reply = infer({"model": thread["model"], "store": False, "stream": True,
+                       "reasoning": {"effort": given["effort"]}, "input": [
             {"type": "additional_tools", "tools": [
                 {"type": "namespace", "name": "functions", "tools": tools}]}, *items]})
         if mode == "crash":
