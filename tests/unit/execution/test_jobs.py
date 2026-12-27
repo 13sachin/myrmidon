@@ -2964,3 +2964,61 @@ def test_a_gpu_run_keeps_its_booking_on_continuation_or_recovery(ws_ctx, recover
                 argv[argv.index("-nb") + 1]) == ("accelerated", 2, 2, 2, "gpu")
     assert ("-cpi" in resumed.spec.argv, "-append" in resumed.spec.argv,
             resumed.meta["core_h_billed"]) == (not recover, not recover, 2)
+
+
+#: (the backend, how the job ended, seconds since it was first seen ended, what brings its
+#: output into view: a reopened directory, a pause or nothing; whether it is collected, and
+#: the seconds the collection paused)
+LATE_OUTPUTS = [
+    pytest.param("slurm", JobState.COMPLETED, 0, 0, "reopen", True, 0, id="stale-listing"),
+    pytest.param("slurm", JobState.COMPLETED, 0, 0, "pause", True, 0.5, id="late-write"),
+    pytest.param("slurm", JobState.COMPLETED, 0, 0, None, False, 10, id="never-written"),
+    pytest.param("slurm", JobState.COMPLETED, 0, 3600, None, False, 0, id="looked-at-later"),
+    pytest.param("slurm", JobState.FAILED, 1, 0, "reopen", False, 0, id="failed"),
+    pytest.param("slurm", JobState.COMPLETED, 1, 0, "reopen", False, 0, id="nonzero-exit"),
+    pytest.param("local", JobState.COMPLETED, 0, 0, "reopen", False, 0, id="same-host"),
+]
+
+
+@pytest.mark.parametrize("backend,state,exit_code,age_s,shown_by,ok,paused", LATE_OUTPUTS)
+def test_a_completed_jobs_missing_output_is_looked_for_again_within_a_bound(
+        ws_ctx, monkeypatch, backend, state, exit_code, age_s, shown_by, ok, paused):
+    """A file written on a compute node can be absent from this host's cached view of its
+    directory just after the job completes; one never written is still reported."""
+    import os
+    from datetime import UTC, datetime, timedelta
+
+    from myrmidon.core.observation import Observation, failed
+    from myrmidon.execution import collect
+    from myrmidon.execution.jobstore import JobRecord
+
+    cwd = ws_ctx.workspace.stage("run")
+    output, slept, scandir = cwd / "run.gro", [], os.scandir
+
+    def shows(by):
+        if by == shown_by:
+            output.write_text("written\n")
+
+    def reopened(path):
+        shows("reopen")
+        return scandir(path)
+
+    def sleep(seconds):
+        slept.append(seconds)
+        shows("pause")
+
+    def read(ctx, record, state, exit_code):
+        if output.is_file():
+            return Observation(ok=True, summary="read")
+        return failed("OUTPUT_MISSING", "missing", "", collection_pending=True)
+
+    monkeypatch.setitem(collect._COLLECTORS, "late", read)
+    monkeypatch.setattr(collect.os, "scandir", reopened)
+    monkeypatch.setattr(collect.time, "sleep", sleep)
+    ended = (datetime.now(UTC) - timedelta(seconds=age_s)).isoformat()
+    record = JobRecord(job_id="job", backend=backend, handle="1", state=state,
+                       spec=JobSpec(argv=["engine"], cwd=cwd), submitted_at=ended,
+                       finished_at=ended, exit_code=exit_code, label="", meta={"kind": "late"})
+    found = collect.collect_job(ws_ctx, record, state, exit_code)
+    assert (found.ok, bool(found.collection_pending)) == (ok, not ok)
+    assert sum(slept) == pytest.approx(paused, abs=0.1)

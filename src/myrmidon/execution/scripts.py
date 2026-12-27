@@ -60,7 +60,7 @@ from myrmidon.execution.backend import (
     place,
     session_cpus,
 )
-from myrmidon.execution.collect import collector
+from myrmidon.execution.collect import collector, fresh_looks
 from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobs import refresh, submit_job
 from myrmidon.execution.jobstore import JobRecord, open_jobstore
@@ -522,6 +522,14 @@ def _study_left(cwd: Path, policy: SessionPolicy, out: ScriptCollection,
 
 
 def collect_script_job(record: JobRecord, policy: SessionPolicy) -> ScriptCollection:
+    """A script job's outputs. Its collection is final and changes its directory, so the
+    declared files are looked for, as the file server shows them, before it begins."""
+    cwd, results = Path(record.spec.cwd), record.meta.get("results")
+    declared = [*record.meta.get("outputs", []), *([results] if results else [])]
+    looks = fresh_looks(record, record.state, record.exit_code)
+    while (any(not _matches(str(declared_path(cwd, name)), cwd, policy) for name in declared)
+           and next(looks, False)):
+        pass
     context = record.spec.env.get(CONTEXT_ENV)
     return collect_outputs(Path(record.spec.cwd), record.meta.get("outputs", []),
                            record.spec.stdout, record.spec.stderr, record.exit_code, policy,

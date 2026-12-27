@@ -591,6 +591,34 @@ def test_a_declared_output_missing_fails_the_script_even_on_exit_zero(
         "done", "s.out", None)
 
 
+@pytest.mark.parametrize("appears, missing", [(True, []), (False, ["late.csv"])])
+def test_a_script_jobs_output_shown_late_by_the_file_server_is_collected(
+        tmp_path, monkeypatch, appears, missing):
+    """A script's collection is final, so it waits, within the bound, for a declared file."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from myrmidon.execution import collect
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.scripts import collect_script_job
+
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if appears:
+            (tmp_path / "late.csv").write_text("1\n")
+
+    monkeypatch.setattr(collect.time, "sleep", sleep)
+    record = SimpleNamespace(backend="slurm", state=JobState.COMPLETED, exit_code=0,
+                             finished_at=datetime.now(UTC).isoformat(),
+                             meta={"outputs": ["late.csv"]},
+                             spec=JobSpec(argv=["s"], cwd=tmp_path))
+    found = collect_script_job(record, SessionPolicy(tmp_path))
+    assert found.missing == missing
+    assert 0 < sum(slept) <= collect.FRESH_LOOKS_S
+
+
 def test_an_input_resolves_against_cwd_and_the_study_root_alike(ws_ctx, engine):
     """A script run inside a stage directory edits a file there: the input named relative
     to the study root and the output named relative to cwd are the same file, and both are

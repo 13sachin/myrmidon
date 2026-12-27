@@ -8,7 +8,8 @@ import math
 import os
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from pathlib import Path
 from threading import Lock
 from typing import BinaryIO
 
+from myrmidon.config import backend_family
 from myrmidon.core.observation import Observation, ProgressFact, RunProgress
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.registry import ProgressLog
@@ -76,13 +78,63 @@ def collect_job(ctx: ToolContext, record: JobRecord, state: JobState,
                 exit_code: int | None) -> Observation:
     """The outcome of a job that has ended: artifacts hashed, results parsed, or a
     diagnosis with the log tail, by the collector its kind registered. A simulated job's
-    pace is kept out of the machine's cache."""
+    pace is kept out of the machine's cache. A completed job whose evidence is incomplete
+    is read again as the file server shows its files (``fresh_looks``)."""
     collect = _collector(_COLLECTORS, kind_of(record))
     token = MEASURED_HERE.set(record.backend != SimulatedBackend.name)
     try:
-        return collect(ctx, record, state, exit_code)
+        obs = collect(ctx, record, state, exit_code)
+        looks = fresh_looks(record, state, exit_code)
+        while obs.collection_pending and next(looks, False):
+            obs = collect(ctx, record, state, exit_code)
+        return obs
     finally:
         MEASURED_HERE.reset(token)
+
+
+#: how long after a job was first seen completed one collection keeps looking for its missing
+#: files, in seconds: opening their directory asks a network file server for its present
+#: listing, so files already written show at the first look; the rest is for a slow write
+FRESH_LOOKS_S = 10.0
+
+
+def fresh_looks(record: JobRecord, state: JobState, exit_code: int | None) -> Iterator[bool]:
+    """Bring the job's files up to date and yield, for the caller to read them again: once at
+    once, then with growing pauses until ``FRESH_LOOKS_S`` after the job was first seen to
+    have ended. Nothing is yielded unless a batch scheduler, whose nodes write through
+    another client of the file system, says that the job completed."""
+    if (state is not JobState.COMPLETED or exit_code not in (0, None)
+            or backend_family(record.backend) != "slurm"):
+        return
+    _reopen(record)
+    yield True
+    ended = datetime.fromisoformat(record.finished_at) if record.finished_at else None
+    if ended is None:
+        return
+    since = (datetime.now(UTC) - (ended if ended.tzinfo else ended.replace(tzinfo=UTC)))
+    left, pause = min(FRESH_LOOKS_S, FRESH_LOOKS_S - since.total_seconds()), 0.5
+    while left > 0:
+        time.sleep(min(pause, left))
+        left, pause = left - pause, pause * 2
+        _reopen(record)
+        yield True
+
+
+def _reopen(record: JobRecord) -> None:
+    """Open the job's directories and the files in them. A network file system answers a
+    lookup, a missing name's included, from attributes cached for up to a minute; an open
+    makes it ask the server."""
+    cwd = Path(record.spec.cwd)
+    receipt = [Path(record.spec.receipt)] if record.spec.receipt else []
+    for directory in (cwd, *(cwd / point for point in record.spec.points), *receipt):
+        try:
+            with os.scandir(directory) as entries:
+                files = [entry.path for entry in entries if entry.is_file()]
+        except OSError:
+            continue
+        for path in files:
+            with suppress(OSError), open(path, "rb"):
+                pass
 
 
 def attempt_started(record: JobRecord | None) -> int | None:
