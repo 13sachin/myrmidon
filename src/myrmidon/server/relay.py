@@ -92,6 +92,11 @@ OBSERVATION_KINDS = ("delivery-pi", "retained-pi")
 DEFAULT_OUTPUT = 16384
 #: bytes of a request per input token, counted low so the reservation is never short
 BYTES_PER_TOKEN = 3
+#: input tokens reserved for one attached image, whose bytes say nothing of its tokens
+IMAGE_TOKENS = 10_000
+CODEX_BASE = "https://chatgpt.com/backend-api/codex"
+LOGIN_REFUSED = ("The ChatGPT login was refused. Run "
+                 "`codex login -c cli_auth_credentials_store=file`, then run the study again.")
 #: seconds the relay waits on an endpoint: to connect, between two chunks of its answer (a
 #: client gives up on a silent stream at 300 s), to send the request, and for a pooled connection
 UPSTREAM_TIMEOUT_S = {"connect": 30.0, "read": 330.0, "write": 60.0, "pool": 30.0}
@@ -107,6 +112,14 @@ _SUBSCRIPTION_PATHS = {
     "claude": ("v1/messages", "v1/messages/count_tokens"),
     "codex": ("responses", "responses/compact"),
 }
+#: what a Codex turn sends beside its model and input. An output cap is not among them: the
+#: subscription route refuses one.
+_RESPONSE_FIELDS = {"model", "input", "instructions", "tools", "tool_choice",
+                    "parallel_tool_calls", "reasoning", "store", "stream", "include",
+                    "prompt_cache_key", "text", "client_metadata"}
+#: what may follow the opening: the model's own replies and the results of its calls
+_REPLY_ITEMS = {"reasoning", "function_call", "function_call_output", "custom_tool_call",
+                "custom_tool_call_output"}
 #: the tools whose calls read a study and leave it where it was
 _LOOKS = frozenset({
     "study_open", "mandate_show", "protocol_preview", "session_summary", "doctor",
@@ -158,10 +171,13 @@ class AssignmentMeter:
         self.input_bound = input_bound
         self.closed = False
         self.limit = ""
+        self.failure = ""  # why the route refused the assignment, for a reason no cap states
         self.final_text = None
         self.usage = Counter(prompt_tokens=0, completion_tokens=0, cached_tokens=0,
                              new_tokens=0, model_calls=0)
         self._previous = 0
+        self._size = 0
+        self._measured = 0, 0  # the size and tokens of the last Responses input measured
         self._pending = {}
         self._upstreams: set[socket.socket] = set()
         content = [{"type": "text", "text": request.task}]
@@ -213,14 +229,55 @@ class AssignmentMeter:
             raise ValueError
         if data.get("stream"):
             data["stream_options"] = {"include_usage": True}
-        trace = {}
-        if request.runner_info:
-            def digest(value):
-                return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+        return self.hold(self.input_bound(data), output,
+                         trace=self._trace(messages, data.get("tools", [])))
 
-            trace = dict(model=data["model"], messages_sha256=digest(messages),
-                         tools_sha256=digest(data.get("tools", [])))
-        return self.hold(self.input_bound(data), output, trace=trace)
+    def _trace(self, messages: list, tools: list) -> dict:
+        def digest(value):
+            return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+        return dict(model=self.request.model_route, messages_sha256=digest(messages),
+                    tools_sha256=digest(tools)) if self.request.runner_info else {}
+
+    def reserve_response(self, data: dict) -> int | None:
+        """Validate a Responses request and reserve its input and ``DEFAULT_OUTPUT``.
+
+        The client must offer the role's tools by name and nothing else. It may simplify
+        their schemas and resize or drop an image, so the assignment's own go to the model."""
+        request, items = self.request, data["input"]
+        tools, instructions = data.get("tools") or [], data.get("instructions") or ""
+        if not tools and items[0]["type"] == "additional_tools":
+            tools, items = items[0]["tools"], items[1:]
+        if not instructions and items[0].get("role") == "developer":
+            (part,), items = items[0]["content"], items[1:]
+            instructions = part["text"]
+        if len(tools) == 1 and tools[0]["type"] == "namespace":
+            tools = tools[0]["tools"]
+        task, *images = items[0]["content"]
+        if (data.keys() - _RESPONSE_FIELDS or data["model"] != request.model_route
+                or data.get("store") is not False or data.get("stream") is not True
+                or [(t["type"], t["name"]) for t in tools] != [
+                    ("function", t["function"]["name"]) for t in request.tools]
+                or instructions != request.instructions
+                or items[0].get("role") != "user" or task["text"] != request.task
+                or len(images) != len(request.attachments)
+                or any(i["type"] not in _REPLY_ITEMS and i.get("role") != "assistant"
+                       for i in items[1:])):
+            raise ValueError
+        tools[:] = [{"type": "function", "strict": False, **t["function"]}
+                    for t in request.tools]
+        images = [{"type": "input_image", "image_url": part["image_url"]["url"]}
+                  for part in self.opening[1]["content"][1:]]
+        items[0]["content"] = [task, *images]
+        size = len(json.dumps(data).encode()) - sum(len(i["image_url"]) for i in images)
+        # The input only grows, so what was measured is kept and the bytes added are bounded.
+        before, tokens = self._measured
+        prompt = tokens + max(0, size - before) // BYTES_PER_TOKEN + 1
+        if not tokens:
+            prompt += IMAGE_TOKENS * len(images)
+        call = self.hold(prompt, DEFAULT_OUTPUT, trace=self._trace(items, tools))
+        self._size = size
+        return call
 
     def hold(self, prompt: int, output: int, *, trace: dict | None = None) -> int | None:
         """Reserve the input bound and enforced output cap for one attempt."""
@@ -232,26 +289,17 @@ class AssignmentMeter:
                 return None
             from myrmidon.orchestration.conductor import tokens_used
 
-            ceiling = request.study_ceiling
             spent = tokens_used(self.journal.path.parent)
             previous = self._previous if not self._pending else 0
             held = dict(prompt_tokens=prompt, completion_tokens=output, model_calls=1,
                         new_tokens=max(0, prompt - previous) + output, cached_tokens=0)
             total = self.usage + Counter(held)
-            billed = total["prompt_tokens"] + total["completion_tokens"]
-            for name, used, cap in (
-                ("deadline", time.time(), limits.deadline),
-                ("model_calls", total["model_calls"], limits.model_calls),
-                ("study_tokens", billed, limits.study_tokens),
-                ("study_tokens", spent + prompt + output, ceiling),
-                ("session_tokens", total["new_tokens"], limits.session_tokens),
-                ("billed_tokens", billed, request.billed_tokens),
-                ("uncached_tokens", billed - total["cached_tokens"], limits.uncached_tokens),
-                ("output_tokens", total["completion_tokens"], limits.output_tokens),
-            ):
-                if cap is not None and used > cap:
-                    self.limit = name
-                    return None
+            if limits.deadline is not None and time.time() > limits.deadline:
+                self.limit = "deadline"
+                return None
+            if over := self._over(total, spent + prompt + output):
+                self.limit = next(iter(over))
+                return None
             if self.cancel.is_set():
                 return None
             call = total["model_calls"]
@@ -261,6 +309,24 @@ class AssignmentMeter:
             self.usage.update(held)
             self.final_text = None
             return call
+
+    def _over(self, total: Counter, study: int) -> dict[str, int]:
+        """How far ``total``, and the study's whole spend, pass each cap they exceed."""
+        request, limits = self.request, self.request.limits
+        billed = total["prompt_tokens"] + total["completion_tokens"]
+        over = {}
+        for name, used, cap in (
+            ("model_calls", total["model_calls"], limits.model_calls),
+            ("study_tokens", billed, limits.study_tokens),
+            ("study_tokens", study, request.study_ceiling),
+            ("session_tokens", total["new_tokens"], limits.session_tokens),
+            ("billed_tokens", billed, request.billed_tokens),
+            ("uncached_tokens", billed - total["cached_tokens"], limits.uncached_tokens),
+            ("output_tokens", total["completion_tokens"], limits.output_tokens),
+        ):
+            if cap is not None and used > cap:
+                over[name] = max(used - cap, over.get(name, 0))
+        return over
 
     def forward(self, call: int | None, send: Callable):
         """Forward a live reservation once. An interrupted attempt keeps the hold."""
@@ -278,6 +344,8 @@ class AssignmentMeter:
         return result
 
     def settle(self, call: int, status: int, said: dict, answer: str | None) -> None:
+        from myrmidon.orchestration.conductor import tokens_used
+
         with self.journal.locked(durable=True, cancel=self.cancel) as append:
             if self.closed:
                 return
@@ -288,17 +356,24 @@ class AssignmentMeter:
                         and type(output) is int and output > 0
                         and said.get("total_tokens", prompt + output) == prompt + output)
             charge = held
+            if status == 401:  # refused before any inference
+                charge = dict.fromkeys(held, 0) | {"model_calls": 1}
             if measured:
                 charge = dict(prompt_tokens=prompt, completion_tokens=output,
                               cached_tokens=cached if type(cached) is int and
                               0 <= cached <= prompt else 0, model_calls=1,
                               new_tokens=max(0, prompt - previous) + output)
-            append("relay_settlement", assignment_id=self.request.assignment_id,
-                   call=call, status=status, measured=measured, cached_tokens=cached,
-                   usage=charge)
             self.usage.subtract(held)
             self.usage.update(charge)
+            # A route without an output cap can pass a ceiling by the reply just measured.
+            over = self._over(self.usage, tokens_used(self.journal.path.parent) + sum(
+                charge[key] - held[key] for key in ("prompt_tokens", "completion_tokens")))
+            append("relay_settlement", assignment_id=self.request.assignment_id,
+                   call=call, status=status, measured=measured, cached_tokens=cached,
+                   usage=charge, **({"overshoot": over} if over else {}))
             if call == self.usage["model_calls"]:
+                if measured:
+                    self._measured = self._size, prompt
                 reasoning = said.get("reasoning_tokens", 0)
                 self._previous = prompt + output - reasoning if measured else 0
                 self.final_text = answer if 200 <= status < 300 else None
@@ -349,6 +424,7 @@ class Relay:
     _marks: tuple[Path | None, list[int]] = field(default=(None, []), repr=False)
 
     subscription: str = ""
+    _renewed: bool = field(default=False, repr=False)
     account_id: str = ""
     meter: AssignmentMeter | None = None
 
@@ -364,7 +440,7 @@ class Relay:
                 raise ValueError(f"Run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN "
                                  f"in {secrets_path()}.")
         elif client == "codex":
-            base, api = "https://chatgpt.com/backend-api/codex", "openai-responses"
+            base, api = CODEX_BASE, "openai-responses"
             try:
                 tokens = json.loads(codex_login().read_text())["tokens"]
                 key = tokens["access_token"]
@@ -378,6 +454,19 @@ class Relay:
             raise ValueError(f"Unknown subscription client {client!r}")
         self.subscription = client
         self.bases, self.apis, self.keys = {client: base}, {client: api}, {client: key}
+
+    def renew_login(self) -> bool:
+        """Read the login file once more, for a token its owner renewed since the session
+        began. The relay never refreshes or writes it."""
+        client = self.subscription
+        if not client or self._renewed:
+            return False
+        self._renewed, before = True, self.keys[client]
+        try:
+            self.use_subscription(client)
+        except ValueError:
+            return False
+        return self.keys[client] != before
 
     def record(self) -> None:
         if self.usage is None:
@@ -726,6 +815,54 @@ class _ToolCallStream:
         return b"data: " + json.dumps(chunk).encode() + b"\n\n"
 
 
+class _ResponseStream:
+    """A Responses stream passed on event by event. Its last event is held for ``close``, so
+    that the call is settled before the client learns that it ended."""
+
+    def __init__(self):
+        self.pending = self.event = self.last = b""
+        self.usage: dict = {}
+        self.answer: str | None = None
+        self._texts: list[tuple[str, str]] = []
+        self._calls = False
+
+    def feed(self, chunk: bytes) -> bytes:
+        *lines, self.pending = (self.pending + chunk).split(b"\n")
+        out = b""
+        for line in lines:
+            self.event += line + b"\n"
+            if line.startswith(b"data:"):
+                self._read(json.loads(line[5:]))
+            if not line.strip():
+                if self.usage:
+                    self.last = self.event
+                else:
+                    out += self.event
+                self.event = b""
+        return out
+
+    def close(self) -> bytes:
+        return self.last + self.event + self.pending
+
+    def _read(self, data: dict) -> None:
+        if data["type"] == "response.output_item.done":
+            item = data["item"]
+            if item["type"] == "message":
+                self._texts.append((item.get("phase") or "", "".join(
+                    part.get("text", "") for part in item["content"])))
+            self._calls |= item["type"].endswith("_call")
+        elif data["type"] == "response.completed":
+            usage = data["response"]["usage"]
+            self.usage = {
+                "prompt_tokens": usage["input_tokens"],
+                "completion_tokens": usage["output_tokens"],
+                "total_tokens": usage["total_tokens"],
+                "cached_tokens": (usage.get("input_tokens_details") or {}).get("cached_tokens")}
+            final = [text for phase, text in self._texts if phase != "commentary"]
+            if self._texts and not self._calls:
+                self.answer = "\n\n".join(final or [text for _, text in self._texts])
+
+
 @contextlib.contextmanager
 def _private_request():
     """Keep the upstream status line and wire traces out of logs for this request only."""
@@ -899,15 +1036,19 @@ class _Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
 
     def _conducted(self, meter: AssignmentMeter, name: str, rest: str, body: bytes) -> None:
-        if self.command != "POST" or rest != "chat/completions":
-            self._refuse(403, RELAY_HOST_NOT_CONFIGURED, "Only Chat Completions are allowed")
+        relay, api = self.relay, self.relay.apis.get(name, "openai-completions")
+        responses = api == "openai-responses"
+        path = "responses" if responses else "chat/completions"
+        if self.command != "POST" or rest != path:
+            self._refuse(403, RELAY_HOST_NOT_CONFIGURED, f"Only {path} requests are allowed")
             return
         try:
             data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError
-            call = meter.reserve(data)
-        except ValueError:
+            call = meter.reserve_response(data) if responses else meter.reserve(data)
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+            meter.failure = "ASSIGNMENT_SCOPE"
             self._refuse(403, "ASSIGNMENT_SCOPE", "Request outside the assignment")
             return
 
@@ -916,15 +1057,26 @@ class _Handler(BaseHTTPRequestHandler):
             self.answer = None
             self.fragments = []
             self.finished = self.done = False
-            status, _, end = self._send(f"{self.relay.bases[name]}/{rest}", name,
-                                        "openai-completions", json.dumps(data).encode(),
-                                        _text_arguments(data))
+            request = (f"{relay.bases[name]}/{rest}", name, api, json.dumps(data).encode(),
+                       {} if responses else _text_arguments(data))
+            status, _, end = self._send(*request)
+            if status == 401 and relay.renew_login():
+                status, _, end = self._send(*request)
+            if status == 401 and relay.subscription:
+                meter.failure = LOGIN_REFUSED
+            if responses:
+                return status, self.stream.usage, self.stream.answer, end
             complete = end and self.finished and self.done
             return status, self.reported if complete else {}, self.answer if complete else None, end
 
         end = meter.forward(call, send)
         if end:
-            end()
+            try:
+                end()
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+        elif meter.failure:
+            self._refuse(403, "LOGIN_REFUSED", meter.failure)
         elif meter.limit:
             try:
                 self._refuse(429, meter.limit, "Assignment allowance exhausted")
@@ -1021,7 +1173,7 @@ class _Handler(BaseHTTPRequestHandler):
         import httpx
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
-        if self.relay.meter:
+        if self.relay.meter and not self.relay.subscription:
             headers = {"Content-Type": "application/json"}
         secret = self.relay.keys.get(name, "")
         if self.relay.subscription:
@@ -1033,6 +1185,7 @@ class _Handler(BaseHTTPRequestHandler):
         extensions = {"trace": self.relay.meter.trace} if self.relay.meter else None
         status, said = 0, {}
         credential, suffix = secret.encode(), b""
+        self.stream = stream = _ResponseStream()
         try:
             with (
                 _private_request(),
@@ -1041,6 +1194,8 @@ class _Handler(BaseHTTPRequestHandler):
                 client.stream(self.command, url, headers=headers, content=body,
                               extensions=extensions) as answer,
             ):
+                if answer.status_code == 401 and self.relay.meter and self.relay.subscription:
+                    return 401, None, None
                 self.send_response(answer.status_code)
                 for key, value in answer.headers.items():
                     if key.lower() in _HOP or key.lower() == "content-encoding":
@@ -1052,7 +1207,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 status, pending = answer.status_code, b""
                 kind = answer.headers.get("content-type", "") if api == "openai-completions" else ""
-                stream = _ToolCallStream(text) if "event-stream" in kind else None
+                if not (self.relay.meter and api == "openai-responses" and status < 300):
+                    stream = _ToolCallStream(text) if "event-stream" in kind else None
                 whole: list[bytes] | None = [] if "json" in kind else None
                 for chunk in answer.iter_bytes():
                     if whole is not None:
@@ -1064,8 +1220,10 @@ class _Handler(BaseHTTPRequestHandler):
                     *lines, pending = (pending + chunk).split(b"\n")
                     for line in lines:
                         _note(line, said)
-                        if self.relay.meter and stream:
+                        if self.relay.meter and stream and stream is not self.stream:
                             self._capture(line)
+                    if self.stream.last:
+                        break  # an endpoint may hold the connection open after its answer
                 _note(pending, said)
                 if whole is not None:
                     suffix = _unwrap_completion(b"".join(whole), text)
@@ -1074,10 +1232,11 @@ class _Handler(BaseHTTPRequestHandler):
                         self.done = True
                 elif stream is not None:
                     suffix += stream.close()
-                    if self.relay.meter:
+                    if self.relay.meter and stream is not self.stream:
                         self._capture(pending)
-                self._chunk(suffix.replace(credential, b"[redacted]") if credential else suffix)
-                return status, _spent(said, api), lambda: self.wfile.write(b"0\r\n\r\n")
+                tail = suffix.replace(credential, b"[redacted]") if credential else suffix
+                return status, _spent(said, api), lambda: (
+                    self._chunk(tail), self.wfile.write(b"0\r\n\r\n"))
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
             return status, None, None

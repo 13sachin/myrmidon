@@ -7,8 +7,8 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
-from contextlib import ExitStack, suppress
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from threading import Event, Thread
 
@@ -46,6 +46,88 @@ def _serve(connection: socket.socket, serve: Callable, invalid: Event, cancel: E
             cancel.set()
 
 
+def revocation(relay: Relay, meter: AssignmentMeter) -> Callable[[], float]:
+    """A stop that ends the assignment's inference when first called, and gives the seconds
+    left to end its process."""
+    until = None
+
+    def stop() -> float:
+        nonlocal until
+        if until is None:
+            until = time.monotonic() + CANCEL_SECONDS - POLL_SECONDS
+            relay.token = ""
+            meter.close()
+        return max(0, until - time.monotonic())
+
+    return stop
+
+
+def stopped(request: RoleRequest, meter: AssignmentMeter, status: str,
+            error: str | None = None) -> RoleResult | None:
+    """The result of an assignment which ended before its answer, for the first cause that
+    applies: a cap, the deadline, then ``status``. None when nothing stopped it."""
+    outcome, reason = "limit", meter.limit
+    if not reason and request.limits.deadline is not None and (
+            time.time() >= request.limits.deadline):
+        reason = "deadline"
+    if not reason:
+        outcome, reason = "failed", status
+    if not reason:
+        return None
+    return RoleResult(outcome, reason, None, dict(meter.usage), request.assignment_id,
+                      error=error if outcome == "failed" else None)
+
+
+class RuntimeScope(Exception):
+    """The client's own files and the study lie one inside the other."""
+
+
+@contextmanager
+def confined(request: RoleRequest, argv: Sequence[str], runtime: Sequence[Path],
+             stop: Callable[[], float], *, files: dict[str, str] | None = None,
+             env: dict[str, str] | None = None, tcp: tuple[int, ...] = (),
+             fds: Sequence[int] = ()) -> Iterator[subprocess.Popen]:
+    """Run ``argv`` in a new directory holding ``files``, the only one it may write. It reads
+    ``runtime`` and the system's libraries, and connects to the ``tcp`` ports alone. ``env``
+    can hold a token: it is never on a command line, which other users can read. The whole
+    process tree and the directory are gone on exit."""
+    with ExitStack() as stack:
+        root = request.runtime_dir
+        root.mkdir(mode=0o700)
+        stack.callback(_remove_state, root)
+        cwd = root / "work"
+        cwd.mkdir()
+        for name, text in (files or {}).items():
+            (cwd / name).write_text(text)
+        read = (Path(argv[0]), Path("/usr/bin/env"), Path("/lib"), Path("/lib64"),
+                Path("/etc/ld.so.cache"), *runtime)
+        if any(request.study.is_relative_to(path.resolve())
+               or path.resolve().is_relative_to(request.study) for path in read):
+            raise RuntimeScope
+        policy = root / "policy"
+        policy.write_text(Allowlist(read=read, write=(cwd,), tcp=tcp).to_json())
+        command = wrapped(list(argv), str(policy), {"HOME": str(cwd), "TMPDIR": str(cwd)})
+        control, signal = os.pipe()
+        reaper = Path(__file__).with_name("_reaper.py")
+        try:
+            child = subprocess.Popen(
+                [sys.executable, "-I", "-S", str(reaper), str(control), *command],
+                start_new_session=True, env=env or {}, cwd=cwd, pass_fds=(control, *fds),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except BaseException:
+            os.close(signal)
+            raise
+        finally:
+            os.close(control)
+        stack.callback(child.stdout.close)
+        stack.callback(child.stdin.close)
+        try:
+            yield child
+        finally:
+            os.close(signal)
+            child.wait(timeout=stop())
+
+
 class SupervisedRunner:
     """The host supplies a trusted command, runtime files and a route with an input bound."""
 
@@ -64,16 +146,7 @@ class SupervisedRunner:
                       Ceiling(0, 0), meter=meter)
         invalid = Event()
         workers = []
-        until = None
-
-        def stop():
-            nonlocal until
-            if until is None:
-                until = time.monotonic() + CANCEL_SECONDS - POLL_SECONDS
-                relay.token = ""
-                meter.close()
-            return max(0, until - time.monotonic())
-
+        stop = revocation(relay, meter)
         try:
             with ExitStack() as stack:
                 peers = []
@@ -86,6 +159,8 @@ class SupervisedRunner:
                     worker.start()
                     workers.append(worker)
                 status, output = self._launch(request, cancel, peers, token, stop)
+        except RuntimeScope:
+            status, output = "runtime_scope", b""
         except OSError:
             status, output = "launch", b""
         except Exception as exc:
@@ -98,13 +173,9 @@ class SupervisedRunner:
             status = "protocol"
         elif cancel.is_set():
             status = "INTERRUPTED"
-        result = RoleResult("failed", status, None, dict(meter.usage), request.assignment_id)
-        if meter.limit:
-            return RoleResult("limit", meter.limit, None, result.usage, request.assignment_id)
-        if request.limits.deadline is not None and time.time() >= request.limits.deadline:
-            return RoleResult("limit", "deadline", None, result.usage, request.assignment_id)
-        if status:
+        if result := stopped(request, meter, status):
             return result
+        usage = dict(meter.usage)
         try:
             reply = json.loads(output)
             outcome, reason, text = reply["outcome"], reply["reason"], reply["final_text"]
@@ -114,51 +185,19 @@ class SupervisedRunner:
                     or text is not None and text != meter.final_text):
                 raise ValueError
         except (ValueError, KeyError, TypeError):
-            return RoleResult("failed", "protocol", None, result.usage, request.assignment_id)
-        return RoleResult(outcome, reason, text, result.usage, request.assignment_id)
+            return RoleResult("failed", "protocol", None, usage, request.assignment_id)
+        return RoleResult(outcome, reason, text, usage, request.assignment_id)
 
     def _launch(self, request, cancel, peers, token, stop):
-        with ExitStack() as stack:
-            root = request.runtime_dir
-            root.mkdir(mode=0o700)
-            stack.callback(_remove_state, root)
-            cwd = root / "work"
-            cwd.mkdir()
-            read = (Path(self.argv[0]), Path("/usr/bin/env"), Path("/lib"), Path("/lib64"),
-                    Path("/etc/ld.so.cache"), *self.runtime)
-            if any(request.study.is_relative_to(path.resolve())
-                   or path.resolve().is_relative_to(request.study) for path in read):
-                return "runtime_scope", b""
-            policy = root / "policy"
-            policy.write_text(Allowlist(read=read, write=(cwd,)).to_json())
-            command = wrapped(self.argv, str(policy), {"HOME": str(cwd), "TMPDIR": str(cwd)})
-            control, signal = os.pipe()
-            reaper = Path(__file__).with_name("_reaper.py")
-            try:
-                child = subprocess.Popen(
-                    [sys.executable, "-I", "-S", str(reaper), str(control), *command],
-                    start_new_session=True, env={}, cwd=cwd, pass_fds=(control, *peers),
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            except BaseException:
-                os.close(signal)
-                raise
-            finally:
-                os.close(control)
-            stack.callback(child.stdout.close)
-            stack.callback(child.stdin.close)
-            try:
-                payload = json.dumps({"tools": peers[0], "relay": peers[1],
-                                      "token": token}).encode()
-                until = time.monotonic() + self.timeout
-                while not cancel.is_set():
-                    if time.monotonic() >= until:
-                        return "timeout", b""
-                    try:
-                        output, _ = child.communicate(payload, timeout=POLL_SECONDS)
-                        return "exit" if child.returncode else "", output
-                    except subprocess.TimeoutExpired:
-                        payload = None
-                return "INTERRUPTED", b""
-            finally:
-                os.close(signal)
-                child.wait(timeout=stop())
+        with confined(request, self.argv, self.runtime, stop, fds=peers) as child:
+            payload = json.dumps({"tools": peers[0], "relay": peers[1], "token": token}).encode()
+            until = time.monotonic() + self.timeout
+            while not cancel.is_set():
+                if time.monotonic() >= until:
+                    return "timeout", b""
+                try:
+                    output, _ = child.communicate(payload, timeout=POLL_SECONDS)
+                    return "exit" if child.returncode else "", output
+                except subprocess.TimeoutExpired:
+                    payload = None
+            return "INTERRUPTED", b""
