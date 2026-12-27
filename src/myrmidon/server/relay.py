@@ -222,23 +222,39 @@ class AssignmentMeter:
                     connection.shutdown(socket.SHUT_RDWR)
             self._upstreams.clear()
 
-    def reserve(self, data: dict) -> int | None:
-        """Validate Chat Completions and reserve against all balances under one lock."""
+    def reserve(self, data: dict) -> tuple[int | None, dict]:
+        """Validate a Chat Completions request, reserve against all balances under one lock,
+        and return the reservation with the request to forward in its place.
+
+        The client must open with the assignment's own messages and offer the role's tools.
+        Each later message is one of the shapes a turn leaves (``_MESSAGES``), and carries
+        text alone. The relay builds what is forwarded from the assignment and from the
+        request's strings and settings, never an object of the client's."""
         request = self.request
         key = "max_completion_tokens" if "max_completion_tokens" in data else "max_tokens"
-        output = data.setdefault(key, DEFAULT_OUTPUT)
-        messages = data.get("messages")
+        output, messages = data.get(key, DEFAULT_OUTPUT), _listed(data["messages"], dict)
         if (data.keys() - {"model", "messages", "tools", key, "stream", "stream_options"}
-                or data.get("model") != request.model_route
-                or not isinstance(messages, list) or messages[:2] != self.opening
+                or data["model"] != request.model_route
+                or messages[:2] != self.opening
                 or any(m in self.opening for m in messages[2:])
-                or data.get("tools", []) not in ([], self.first_tools, list(request.tools))
                 or type(output) is not int or output < 1):
             raise ValueError
-        if data.get("stream"):
-            data["stream_options"] = {"include_usage": True}
-        return self.hold(self.input_bound(data), output,
-                         trace=self._trace(messages, data.get("tools", [])))
+        sent = {"model": request.model_route,
+                "messages": self.opening + [_message(m) for m in messages[2:]]}
+        if "tools" in data:
+            sent["tools"] = next((own for own in ([], self.first_tools, list(request.tools))
+                                  if own == data["tools"]), None)
+            if sent["tools"] is None:
+                raise ValueError
+        sent[key] = output
+        for usage in _shape(data.get("stream_options", {}), {"include_usage"}).values():
+            _choice(usage, (False, True))
+        if "stream" in data:
+            sent["stream"] = _choice(data["stream"], (False, True))
+            if sent["stream"]:
+                sent["stream_options"] = {"include_usage": True}
+        return self.hold(self.input_bound(sent), output,
+                         trace=self._trace(sent["messages"], sent.get("tools", []))), sent
 
     def _trace(self, messages: list, tools: list) -> dict:
         def digest(value):
@@ -550,11 +566,57 @@ def _opening(item, role: str) -> list:
     return message["content"]
 
 
-def _rebuilt(value, kind: str, keys: dict[str, Callable]) -> dict:
-    """A new object of type ``kind`` with the keys of ``value``, each one ``keys`` lists and
-    each value built by its function from the client's; else ValueError."""
-    value = _shape(value, {*keys, "type"}, kind)
-    return {"type": kind} | {key: keys[key](v) for key, v in value.items() if key != "type"}
+def _rebuilt(value, kind: str, keys: dict[str, Callable], tag: str = "type") -> dict:
+    """A new object whose ``tag`` is ``kind`` with the keys of ``value``, each one ``keys``
+    lists and each value built by its function from the client's; else ValueError."""
+    value = _shape(value, {*keys, tag})
+    if value.get(tag) != kind:
+        raise ValueError
+    return {tag: kind} | {key: keys[key](v) for key, v in value.items() if key != tag}
+
+
+def _message(value: dict) -> dict:
+    """A Chat Completions message after the opening, rebuilt, unless it has no shape
+    ``_MESSAGES`` lists: ValueError."""
+    role = _text(value["role"])
+    if role not in _MESSAGES:
+        raise ValueError
+    built = _rebuilt(value, role, _MESSAGES[role], "role")
+    if not _MESSAGE_REQUIRED[role] <= built.keys():
+        raise ValueError
+    return built
+
+
+def _tool_calls(value) -> list:
+    """The function calls of an assistant message, each with its id, name and arguments."""
+    calls = [_shape(c, {"id", "type", "function"}, "function") for c in _listed(value, dict)]
+    functions = [_shape(c["function"], {"name", "arguments"}) for c in calls]
+    return [{"id": _text(c["id"]), "type": "function", "function": {
+        "name": _text(f["name"]), "arguments": _text(f["arguments"])}}
+        for c, f in zip(calls, functions, strict=True)]
+
+
+def _reasoning_details(value) -> list:
+    """The reasoning an endpoint gave with a reply, which the client returns to it."""
+    kinds = [_kind(d) for d in _listed(value, dict)]
+    if any(kind not in _DETAILS for kind in kinds):
+        raise ValueError
+    return [_rebuilt(d, kind, _DETAILS[kind]) for d, kind in zip(value, kinds, strict=True)]
+
+
+def _text_or_none(value) -> str | None:
+    return None if value is None else _text(value)
+
+
+def _index(value) -> int:
+    if type(value) is not int:
+        raise ValueError
+    return value
+
+
+def _content(value) -> str | list:
+    """A Chat Completions message's content: text, or parts of text alone."""
+    return value if type(value) is str else _parts("text")(value)
 
 
 #: what may follow the opening, by type: the model's own replies and the results of its
@@ -562,7 +624,7 @@ def _rebuilt(value, kind: str, keys: dict[str, Callable]) -> dict:
 _REPLY_ITEMS = {
     "reasoning": {"id": _text, "summary": _parts("summary_text"),
                   "content": _parts("reasoning_text", empty=True),
-                  "encrypted_content": lambda v: None if v is None else _text(v),
+                  "encrypted_content": _text_or_none,
                   "status": _text},
     "function_call": {"id": _text, "call_id": _text, "name": _text, "arguments": _text,
                       "status": _text},
@@ -580,6 +642,23 @@ _REQUIRED = {"reasoning": set(), "message": {"role", "content"},
              "custom_tool_call": {"call_id", "name", "input"},
              "function_call_output": {"call_id", "output"},
              "custom_tool_call_output": {"call_id", "output"}}
+#: the reasoning details an assistant message may return, by type
+_DETAILS = {kind: {**keys, "id": _text_or_none, "format": _text_or_none, "index": _index}
+            for kind, keys in {
+                "reasoning.text": {"text": _text, "signature": _text_or_none},
+                "reasoning.summary": {"summary": _text},
+                "reasoning.encrypted": {"data": _text}}.items()}
+#: what may follow a Chat Completions opening, by role, each key with what builds its value
+_MESSAGES = {
+    "user": {"content": _content},
+    "assistant": {"content": lambda v: None if v is None else _content(v),
+                  "tool_calls": _tool_calls, "reasoning": _text, "reasoning_content": _text,
+                  "reasoning_text": _text, "reasoning_details": _reasoning_details},
+    "tool": {"content": _content, "tool_call_id": _text, "name": _text},
+}
+#: the keys each such message must carry
+_MESSAGE_REQUIRED = {"user": {"content"}, "assistant": set(),
+                     "tool": {"content", "tool_call_id"}}
 #: the settings a Responses request may carry beside its input, with what builds each
 _SETTINGS = {
     "tool_choice": lambda v: _choice(v, _TOOL_CHOICES),
@@ -1274,8 +1353,7 @@ class _Handler(BaseHTTPRequestHandler):
             data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError
-            call, data = (meter.reserve_response(data) if responses
-                          else (meter.reserve(data), data))
+            call, data = (meter.reserve_response if responses else meter.reserve)(data)
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
             meter.failure = "ASSIGNMENT_SCOPE"
             self._refuse(403, "ASSIGNMENT_SCOPE", "Request outside the assignment")

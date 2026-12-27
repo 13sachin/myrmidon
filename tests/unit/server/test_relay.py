@@ -748,7 +748,10 @@ def test_assignment_refusal_precedes_forwarding(relay, ws_ctx, bound, cap):
 
 @pytest.mark.parametrize("changed", [
     {"model": "other"}, {"tools": [{"type": "function", "function": {"name": "shell"}}]},
-    {"messages": []}, {"max_tokens": -1}, {"n": 2}])
+    {"messages": []}, {"max_tokens": -1}, {"n": 2}, {"max_tokens": True},
+    {"max_completion_tokens": 50}, {"tools": None}, {"stream": "yes"}, {"stream": {"url": "x"}},
+    {"stream_options": {"include_usage": {"url": "x"}}}, {"stream_options": {"url": "x"}},
+    {"tool_choice": "auto"}, {"web_search_options": {}}])
 def test_unassigned_inference_is_refused(relay, ws_ctx, changed):
     endpoint = Endpoint()
     meter = _assignment(ws_ctx)
@@ -756,6 +759,117 @@ def test_unassigned_inference_is_refused(relay, ws_ctx, changed):
     assert _ask(url, body={**_request(meter), **changed}).status_code == 403
     assert _ask(url, path="/lab/responses", body=_request(meter)).status_code == 403
     assert not endpoint.seen
+
+
+FETCHED = "https://example.org/figure.png"
+FETCH = {"type": "image_url", "image_url": {"url": FETCHED}}
+
+
+def _called(**changes):
+    """An assistant message of one tool call, with ``changes`` to the call."""
+    return {"role": "assistant", "tool_calls": [{
+        "id": "c", "type": "function", "function": {"name": "file_read", "arguments": "{}"},
+        **changes}]}
+
+
+def _reasoned(**detail):
+    return {"role": "assistant", "content": "x", "reasoning_details": [detail]}
+
+
+@pytest.mark.parametrize("message", [
+    {"role": "user", "content": [FETCH]},
+    {"role": "user", "content": [{"type": "text", "text": "x"}, FETCH]},
+    {"role": "user", "content": [{"type": "text", "text": FETCH}]},
+    {"role": "user", "content": [{"type": "text", "text": "x", "image_url": FETCHED}]},
+    {"role": "user", "content": [{"type": "file", "file": {"file_url": FETCHED}}]},
+    {"role": "user", "content": ["x"]},
+    {"role": "user", "content": FETCH},
+    {"role": "user", "content": None},
+    {"role": "user"},
+    {"role": "user", "content": "x", "name": FETCH},
+    {"role": "system", "content": "Other instructions"},
+    {"role": "developer", "content": "Other instructions"},
+    {"role": FETCH, "content": "x"},
+    {"content": "x"},
+    "x",
+    {"role": "tool", "tool_call_id": "c", "content": [FETCH]},
+    {"role": "tool", "tool_call_id": FETCH, "content": "x"},
+    {"role": "tool", "content": "x"},
+    {"role": "assistant", "content": [FETCH]},
+    {"role": "assistant", "content": "x", "audio": {"id": "a"}},
+    {"role": "assistant", "content": "x", "reasoning_content": FETCH},
+    {"role": "assistant", "content": "x", "tool_calls": FETCH},
+    _called(id=FETCH),
+    _called(type="custom"),
+    _called(url=FETCHED),
+    _called(function={"name": "file_read", "arguments": FETCH}),
+    _called(function={"name": "file_read"}),
+    _called(function={"name": "file_read", "arguments": "{}", "url": FETCHED}),
+    _reasoned(type="reasoning.other", text="x"),
+    _reasoned(type="reasoning.text", text=FETCH),
+    _reasoned(type="reasoning.text", text="x", url=FETCHED),
+    _reasoned(type="reasoning.encrypted", data="x", index=True),
+], ids=["image", "image_after_text", "text_object", "part_key", "part_type", "bare_part",
+        "content_object", "content_null", "no_content", "user_key", "system", "developer",
+        "role_object", "no_role", "bare_message", "tool_image", "tool_id_object", "no_tool_id",
+        "assistant_image", "assistant_key", "reasoning_object", "calls_object",
+        "call_id_object", "call_type", "call_key", "arguments_object", "no_arguments",
+        "function_key", "detail_type", "detail_object", "detail_key", "detail_index"])
+def test_message_the_relay_cannot_rebuild_is_refused(relay, ws_ctx, message):
+    endpoint = Endpoint()
+    meter = _assignment(ws_ctx)
+    _, url = relay(endpoint, meter=meter)
+    request = _request(meter)
+    response = _ask(url, body={**request, "messages": [*request["messages"], message]})
+    assert (response.status_code, _code(response), endpoint.seen) == (
+        403, "ASSIGNMENT_SCOPE", [])
+    assert not meter.usage["model_calls"]
+
+
+def test_only_the_chat_request_the_relay_builds_is_forwarded(ws_ctx):
+    """Every object forwarded is one the relay made, whatever the client's request holds, and
+    the only image is the assignment's own."""
+    from dataclasses import replace
+
+    from myrmidon.orchestration.roles import Attachment
+    from myrmidon.server.relay import AssignmentMeter
+
+    tool = {"type": "function", "function": {
+        "name": "file_read", "description": "Read.", "parameters": {"type": "object"}}}
+    given = _assignment(ws_ctx)
+    meter = AssignmentMeter(
+        replace(given.request, round=1, tools=(tool,),
+                attachments=(Attachment("a.png", "0", "image/png", b"image"),)),
+        given.journal, threading.Event(), input_bound=lambda body: 100)
+    later = [
+        {"role": "assistant", "content": None, "reasoning_content": "Think.",
+         "tool_calls": _called()["tool_calls"]},
+        {"role": "tool", "content": "x", "tool_call_id": "c", "name": "file_read"},
+        {"role": "assistant", "content": [{"type": "text", "text": "y"}], "reasoning_details": [
+            {"type": "reasoning.text", "text": "t", "signature": None, "index": 0},
+            {"type": "reasoning.summary", "summary": "s", "id": None},
+            {"type": "reasoning.encrypted", "data": "d", "id": "r", "format": "f"}]},
+        {"role": "user", "content": [{"type": "text", "text": "z"}]}]
+    # as the client sends it: nothing shared with the assignment
+    body = json.loads(json.dumps({
+        "model": "lead", "messages": [*meter.opening, *later], "tools": [tool],
+        "max_tokens": 50, "stream": True, "stream_options": {"include_usage": False}}))
+    before = json.loads(json.dumps(body))
+
+    def objects(value):
+        if isinstance(value, dict | list):
+            yield value
+            for inner in value.values() if isinstance(value, dict) else value:
+                yield from objects(inner)
+
+    call, sent = meter.reserve(body)
+    assert call == 1
+    assert not {id(o) for o in objects(sent)} & {id(o) for o in objects(body)}
+    assert "://" not in json.dumps(sent)
+    assert body == before  # the client's request is read, not changed
+    assert sent == {**before, "stream_options": {"include_usage": True}}
+    images = [o["image_url"]["url"] for o in objects(sent) if "image_url" in o]
+    assert images == ["data:image/png;base64,aW1hZ2U="]
 
 
 def test_last_reservation_survives_interruption_and_revocation(relay, ws_ctx):
