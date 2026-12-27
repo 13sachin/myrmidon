@@ -498,7 +498,8 @@ def test_native_tool_choice_fallback_requires_another_reservation(ws_ctx, monkey
     native = WorkflowRunner("fake", ws_ctx, transcript_dir=directory,
                             max_turns=1, lead_completion_fn=PydanticCompletion(model=object()))
     native.run(recorded.QUESTION)
-    assert len(attempts) == 1
+    # each session the workflow opened made the one call it allows
+    assert [r.calls for r in read_role_results(ws_ctx.workspace)] == [1] * len(attempts)
 
 
 @pytest.mark.parametrize("ending", ["cancel", "exception", "kill"])

@@ -416,6 +416,7 @@ def study_attention(ws: Workspace, path: str = "", *,
     from myrmidon.config import MyrmidonConfig
     from myrmidon.core import mandate as mandates
     from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.conductor import ALLOWANCE_CAP_EVENT
     from myrmidon.orchestration.mandate import answer_command
     from myrmidon.orchestration.protocol import compiled
     from myrmidon.orchestration.report import review_snapshot
@@ -463,7 +464,8 @@ def study_attention(ws: Workspace, path: str = "", *,
         if _JOBS in hidden:
             next(i for i in items if i.source == _JOBS).subject = stop["blocker"]
         else:
-            item("workflow", stop["blocker"], source, since, resume)
+            item("limit" if stop.get("kind") == ALLOWANCE_CAP_EVENT else "workflow",
+                 stop["blocker"], source, since, resume)
 
     proposal_stop = stop.get("kind") == "review_stop" and stop["checkpoint"] == "pre_spend"
     review_reason = None

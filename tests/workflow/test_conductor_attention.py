@@ -47,7 +47,9 @@ def test_role_limit(study, tmp_path):
     stopped = conduct(ctx, recorded.QUESTION, runner=OverLimit())
     item, = stopped.attention
     assert (item.kind, item.owner) == ("limit", "researcher")
-    assert read_role_results(ctx.workspace)[-1].reason in item.subject
+    # the lead was asked again in new sessions up to the cap, which is what waits
+    assert [r.reason for r in read_role_results(ctx.workspace)] == ["model_calls"] * 3
+    assert item.subject == stopped.blocker
     assert item.hint and item.hint in (ctx.workspace.root / "STATUS.md").read_text()
 
 

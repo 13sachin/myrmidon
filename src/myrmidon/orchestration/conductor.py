@@ -1408,13 +1408,15 @@ class Conductor:
             """Whether the lead completed ``request`` in ``part``: one that ends on what its
             episode allows is asked again in a new session (``ask`` stops the study at
             ``MAX_ALLOWANCE_STOPS`` in a row, or at its ceiling); the proposal and the report
-            stay the lead's to write."""
+            stay the lead's to write. A proposal's session that could make no call is what an
+            interrupted one left: a new session would restore the calls that one spent."""
             while True:
                 response = ask(request(), phase=part, revision=revision)
                 if answered(response):
                     return True
                 if (response is None or response.outcome != "limit" or result.status != "stopped"
-                        or self.ctx.workspace is None):
+                        or self.ctx.workspace is None
+                        or part == "setup" and not response.calls):
                     return False
 
         def phase(name, **details):
