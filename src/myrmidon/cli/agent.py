@@ -287,7 +287,10 @@ def _workflow_summary(directory, workflow, result):
 def _role_settings(config: str, runner: str):
     """(each role's settings, the harness each runs in): the project's or machine's
     ``[roles]``, else those of the file ``--config`` names, with ``--runner`` in place of
-    every harness. Refused here, before a study is made or a model is asked."""
+    every harness. A role, harness, skill or setting the harness does not read is refused
+    here, before a study is made or a model is asked; what a harness checks of itself (the
+    Codex binary, model and effort) is refused where the role's agent is made, once the
+    study is."""
     from pydantic import ValidationError
 
     from myrmidon.config import MyrmidonConfig, RoleSettings

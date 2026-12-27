@@ -88,9 +88,11 @@ def confined(request: RoleRequest, argv: Sequence[str], runtime: Sequence[Path],
              env: dict[str, str] | None = None, tcp: tuple[int, ...] = (),
              fds: Sequence[int] = ()) -> Iterator[subprocess.Popen]:
     """Run ``argv`` in a new directory holding ``files``, the only one it may write. It reads
-    ``runtime`` and the system's libraries, and connects to the ``tcp`` ports alone. ``env``
-    can hold a token: it is never on a command line, which other users can read. The whole
-    process tree and the directory are gone on exit."""
+    ``runtime`` and the system's libraries, and makes TCP connections to the ``tcp`` ports
+    alone. Landlock rules name a port, not a host: the process may reach that port on any
+    host the machine can reach, so what listens on it locally is not all it can talk to.
+    ``env`` can hold a token: it is never on a command line, which other users can read. The
+    whole process tree and the directory are gone on exit."""
     with ExitStack() as stack:
         root = request.runtime_dir
         root.mkdir(mode=0o700)
