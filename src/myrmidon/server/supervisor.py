@@ -85,8 +85,9 @@ def confined(request: RoleRequest, argv: Sequence[str], runtime: Sequence[Path],
              env: dict[str, str] | None = None, tcp: tuple[int, ...] = (),
              fds: Sequence[int] = ()) -> Iterator[subprocess.Popen]:
     """Run ``argv`` in a new directory holding ``files``, the only one it may write. It reads
-    ``runtime`` and the system's libraries, and connects to the ``tcp`` ports alone. Its
-    whole process tree and the directory are gone on exit."""
+    ``runtime`` and the system's libraries, and connects to the ``tcp`` ports alone. ``env``
+    can hold a token: it is never on a command line, which other users can read. The whole
+    process tree and the directory are gone on exit."""
     with ExitStack() as stack:
         root = request.runtime_dir
         root.mkdir(mode=0o700)
@@ -102,14 +103,13 @@ def confined(request: RoleRequest, argv: Sequence[str], runtime: Sequence[Path],
             raise RuntimeScope
         policy = root / "policy"
         policy.write_text(Allowlist(read=read, write=(cwd,), tcp=tcp).to_json())
-        command = wrapped(list(argv), str(policy), {"HOME": str(cwd), "TMPDIR": str(cwd),
-                                                    **(env or {})})
+        command = wrapped(list(argv), str(policy), {"HOME": str(cwd), "TMPDIR": str(cwd)})
         control, signal = os.pipe()
         reaper = Path(__file__).with_name("_reaper.py")
         try:
             child = subprocess.Popen(
                 [sys.executable, "-I", "-S", str(reaper), str(control), *command],
-                start_new_session=True, env={}, cwd=cwd, pass_fds=(control, *fds),
+                start_new_session=True, env=env or {}, cwd=cwd, pass_fds=(control, *fds),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except BaseException:
             os.close(signal)

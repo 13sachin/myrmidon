@@ -4,6 +4,7 @@ Each case runs with a scripted app server, and with the installed CLI where ther
 
 import base64
 import json
+import subprocess
 import time
 from contextlib import suppress
 from dataclasses import replace
@@ -242,7 +243,12 @@ def test_terminal_and_patch_calls_reach_nothing(ws_ctx, endpoint, external, tmp_
                       and ws_ctx.workspace.state_dir not in p.parents}
 
 
-def test_client_is_held_from_the_login_the_study_and_the_network(ws_ctx, endpoint, scripted):
+def test_client_is_held_from_the_login_the_study_and_the_network(ws_ctx, endpoint, scripted,
+                                                                  monkeypatch):
+    started = []
+    popen = subprocess.Popen
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kwargs: (
+        started.append((argv, kwargs["env"])), popen(argv, **kwargs))[1])
     study = ws_ctx.workspace.root / "private"
     project = ws_ctx.workspace.root.parent / "notes"
     for path in (study, project):
@@ -254,6 +260,8 @@ def test_client_is_held_from_the_login_the_study_and_the_network(ws_ctx, endpoin
     assert set(report["env"]) <= {"HOME", "TMPDIR", "LC_CTYPE", "CODEX_HOME",
                                   "MYRMIDON_RELAY_TOKEN"}
     assert not result.tokens and not endpoint.requests
+    (argv, env), = started  # other users can read a command line
+    assert env["MYRMIDON_RELAY_TOKEN"] not in " ".join(argv)
 
 
 def test_offer_of_another_tool_ends_the_assignment(ws_ctx, endpoint, scripted):
