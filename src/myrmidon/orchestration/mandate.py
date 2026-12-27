@@ -282,6 +282,17 @@ def _pins_of(ws, spec: simulation.SimulationSpec | None, files: list[str]
             for p in dict.fromkeys(paths)]
 
 
+def open_questions(mandate: mandates.Mandate | None) -> list[str]:
+    """The questions a drafted mandate waits on the researcher for, each until the draft's
+    reason holds its answer (``answer_command`` writes both there). The ceiling and the
+    system files are not among them: a study with no protocol yet owes both, and the
+    lead's proposal states them."""
+    if mandate is None or mandate.status != "needs_input":
+        return []
+    return [q for q in mandate.questions if q not in (CEILING_QUESTION, SYSTEM_QUESTION)
+            and f"{q} " not in mandate.reason]
+
+
 def answer_command(ws, mandate: mandates.Mandate) -> str:
     """Revise the draft in place, keeping the terms and any extra system files it pins."""
     args = ["myrmidon call mandate_write", "revise=true"]

@@ -1,6 +1,9 @@
 """Researcher actions at recorded workflow stops."""
 
+import json
 import shlex
+import subprocess
+from dataclasses import replace
 
 import pytest
 from tests.conftest import sign, write_study
@@ -202,3 +205,90 @@ def test_sealed_input_keeps_independent_questions(ws_ctx, cli_env):
     for text in (shown.output, obs.summary):
         assert "Which temperature?" in text
         assert "coordinates" not in text
+
+
+ASKED = "Is the bound molecule neutral or charged?"
+ANSWER = "Charged, net charge +1."
+# how the lead's setup session leaves its question: in its closing words alone, or stated in
+# the mandate it drafts
+QUESTIONS = {
+    "closing-words": ([], f"The deposit holds no hydrogens.\n\n{ASKED}"),
+    "mandate": ([("skill_lookup", {"skill": "classical-md"}),
+                 ("mandate_write", {"question": recorded.QUESTION, "questions": [ASKED]})],
+                "The study waits for your answer."),
+}
+
+
+@pytest.mark.parametrize("case", QUESTIONS)
+def test_question_of_setup_is_answered_and_carried_on(study, tmp_path, monkeypatch, case):
+    from tests.unit.cli.test_agent import _scripted_run
+    from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, scripted
+    from typer.testing import CliRunner
+
+    from myrmidon.cli import app
+    from myrmidon.core import mandate
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.simulated import SimulatedBackend
+    from myrmidon.server.agent.transcript import Transcript, model_calls
+    from myrmidon.server.agent.workflow import LEAD_EPISODE
+
+    ctx, files, submissions = study
+    root = ctx.workspace.root
+    monkeypatch.setattr("myrmidon.server.mcp_server.build_context",
+                        lambda config=None: replace(ctx, workspace=None, person=None,
+                                                    backend=SimulatedBackend()))
+
+    def conducted(groups, *flags):
+        replies = [message for calls, answer in groups for message in (
+            *(FakeMessage(tool_calls=[FakeToolCall(*call)]) for call in calls),
+            FakeMessage(content=answer))]
+        out = _scripted_run(monkeypatch, tmp_path, [
+            "--study", str(root), "--mock", "--endpoint", "none", "--critic-model", "critic",
+            *flags], scripted(*replies),
+            command=("workflow", *([] if flags else [recorded.QUESTION])))
+        assert out.exception is None or isinstance(out.exception, SystemExit), out.exception
+        return out.exit_code, json.loads(out.stdout)
+
+    def journal():
+        return Transcript(root / ".myrmidon/transcripts", episode_id=LEAD_EPISODE).events()
+
+    def assignments():
+        return [e for e in journal() if e["kind"] == "role_assignment"]
+
+    code, result = conducted([QUESTIONS[case]])
+    assert code == 4 and ASKED in result["blocker"] and not result["awaits_approval"]
+    item, = study_card(root, root.parent).attention
+    assert item.kind == "mandate" and ASKED in item.subject
+    asked = len(assignments())
+    assert asked == 1
+
+    # asked again before the answer, the study waits on the same question and asks no model,
+    # also where the process ended before it recorded the stop
+    path = root / ".myrmidon/transcripts/lead.jsonl"
+    assert journal()[-1]["phase"] == "question"
+    path.write_text("".join(path.read_text().splitlines(keepends=True)[:-1]))
+    code, result = conducted([])
+    assert code == 4 and ASKED in result["blocker"] and len(assignments()) == asked
+    code, result = conducted([])
+    assert code == 4 and ASKED in result["blocker"] and len(assignments()) == asked
+
+    # the answer, by the command the study shows for it
+    number = 1 + mandate.read_mandate(Workspace.open(root)).questions.index(item.subject)
+    shown = subprocess.check_output(
+        ["sh", "-c", 'myrmidon() { printf "%s\\0" "$@"; }\n' + item.hint],
+        env={f"ANSWER_{number}": ANSWER}, text=True).rstrip("\0").split("\0")
+    recorded_answer = CliRunner().invoke(app, shown)
+    assert recorded_answer.exit_code == 0, recorded_answer.output
+
+    code, result = conducted([
+        ([("protocol_write", recorded.proposal(files, 500)), ("mandate_write", {
+            "question": recorded.QUESTION, "ceiling_core_h": 10.0})], "Proposed."),
+        ([], recorded.verdict("approve"))], "--resume")
+    assert code == 4 and result["awaits_approval"], result["blocker"]
+    assert [v["decision"] for v in result["verdicts"]] == ["approve"]
+    opening = next(m["content"] for m in reversed(model_calls(journal())[-1]["messages"])
+                   if m["role"] == "user")
+    assert ANSWER in opening and recorded.QUESTION in opening
+    held = mandate.read_mandate(Workspace.open(root))
+    assert held.status == "ready" and ANSWER in held.reason
+    assert not submissions and not mandate.approvals(Workspace.open(root))

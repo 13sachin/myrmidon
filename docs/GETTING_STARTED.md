@@ -343,6 +343,13 @@ and any blocker. An unsigned proposal stops with `needs_researcher`,
 `awaits_approval: true` and exit 4. Review and approve it separately. Resume
 with the printed workspace in place of `STUDY`.
 
+A lead that needs a choice only you can make during setup stops the same way, with
+the question as `blocker` and `awaits_approval: false`. `myrmidon status --study
+STUDY --json` shows the question under `attention` with the command that records your
+answer in its `hint`: set the `ANSWER_1` (or later) variable it names to your words
+and run it. Then resume, and the setup goes on with your answer. Until you answer, a
+resume repeats the question and asks no model.
+
 ```bash
 myrmidon workflow --resume --study STUDY --runner pi --endpoint research --model study-model --max-turns 40
 ```

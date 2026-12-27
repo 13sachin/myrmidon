@@ -420,7 +420,7 @@ def study_attention(ws: Workspace, path: str = "", *,
     from myrmidon.core import mandate as mandates
     from myrmidon.core.simulation import read_protocol
     from myrmidon.orchestration.conductor import ALLOWANCE_CAP_EVENT
-    from myrmidon.orchestration.mandate import answer_command
+    from myrmidon.orchestration.mandate import answer_command, open_questions
     from myrmidon.orchestration.protocol import compiled
     from myrmidon.orchestration.report import review_snapshot
 
@@ -494,8 +494,8 @@ def study_attention(ws: Workspace, path: str = "", *,
             elif key == "ceiling":
                 item("mandate", decision["preview"], MANDATE_FILE, None, "")
             elif key == "mandate" and mandate.status == "needs_input":
-                item("mandate", " ".join(mandate.questions), MANDATE_FILE, None,
-                     _study_command(ws, answer_command(ws, mandate)))
+                item("mandate", " ".join(open_questions(mandate) or mandate.questions),
+                     MANDATE_FILE, None, _study_command(ws, answer_command(ws, mandate)))
             else:
                 item("mandate", reason, MANDATE_FILE, None, "")
         if not signed and not decision["blocked"]:

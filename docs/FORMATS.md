@@ -438,7 +438,9 @@ How the question ended: `COMPLETED`, `MAX_TURNS`, `TOKEN_BUDGET`, `WALL_CLOCK`,
 
 The workflow appends checkpoints to the study's `transcripts/lead.jsonl` alongside
 the lead conversation. Existing `phase`, `session`, review, revision, decision and
-allowance records keep their meanings. Older transcripts resume in place.
+allowance records keep their meanings. Older transcripts resume in place. A `phase` of
+`question` records the `questions` a setup stopped on; `mandate.yaml` holds them until the
+researcher's answer is written into its `reason`.
 
 | Additional event | When written | Contents |
 | --- | --- | --- |

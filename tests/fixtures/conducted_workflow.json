@@ -4,7 +4,7 @@
       "role": "lead",
       "phase": "setup",
       "round": 0,
-      "opening_sha256": "89f40497273499c0f8ab7855934792056509e514e2df4e069892821be182f883",
+      "opening_sha256": "023ec1c59c4ed5e940524bd3334664cb783adb8a0bdef11752d5c9e5eb559272",
       "tools": [
         "catalog_lookup",
         "decision_record",

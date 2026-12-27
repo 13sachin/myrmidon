@@ -49,7 +49,7 @@ from myrmidon.orchestration.lab import (
     stage_end_text,
     study_attention,
 )
-from myrmidon.orchestration.mandate import write_mandate
+from myrmidon.orchestration.mandate import MandateStatement, open_questions, write_mandate
 from myrmidon.orchestration.prompts import (
     read_attachment,
     role_instructions,
@@ -220,6 +220,9 @@ Prepare the study up to its mandate proposal and book nothing:
    fields}}}}. A design refers to a stage by that `name`.
 4. mandate_write with the question and a ceiling in core-hours, until it returns ready.
 5. End the turn with the stages and their cost.
+
+Where a choice only the researcher can make decides what is built, state it in `questions` of
+mandate_write, before the protocol if need be, and end the turn: the study waits for the answer.
 
 An independent critic reviews the proposal before the researcher approves it."""
 
@@ -405,6 +408,12 @@ _REPLIED = """
 
 The researcher replied to the review that stopped the study: "{reply}\""""
 
+#: what a request of the setup states once the researcher answered the lead's question
+_ANSWERED = """
+
+The researcher answered what the study waited on (the mandate's reason holds it):
+{answers}"""
+
 #: what the lead is told where its proposal states no design a critic could review
 _NO_DESIGN = "the protocol states no guided design: discover its guidance and record the design"
 #: what the lead is told where a referee read a study whose report does not stand
@@ -464,7 +473,8 @@ class CriticVerdict(BaseModel):
 class WorkflowResult(BaseModel):
     """How a workflow ended: ``completed`` (both reviews approved the study as it stands,
     its report current and its figures seen), ``needs_researcher`` (a review did not, the
-    protocol states no guided design, the figures could not be shown, or —
+    protocol states no guided design, the lead's setup asks a question the researcher has
+    not answered, the figures could not be shown, or —
     ``awaits_approval`` — the proposal passed its review and the mandate is the
     researcher's to approve), ``stopped`` (the lead did not finish a phase)."""
 
@@ -1437,6 +1447,33 @@ class Conductor:
             return (reply is not None and reply.outcome == "completed"
                     and reply.stop == StopReason.COMPLETED and self.ctx.workspace is not None)
 
+        def asks(said: str = "") -> bool:
+            """Whether the study waits on a question of the lead's to the researcher: one its
+            drafted mandate states, or, where its session left no protocol and no mandate
+            that states one, its closing words ``said``, which the draft then states. The
+            stop is recorded as the phase ``question``; the question and its answer are the
+            mandate's (``open_questions``)."""
+            ws = self.ctx.workspace
+            words = " ".join(said.split())[:ACCOUNT_CHARS]
+            waiting = open_questions(mandates.read_mandate(ws))
+            if not waiting and words and not (ws.root / PROTOCOL_FILE).is_file():
+                held = mandates.read_mandate(ws)
+                if question or held:
+                    write_mandate(self.ctx, MandateStatement(
+                        question=question or held.question, questions=[words], revise=True))
+                    waiting = open_questions(mandates.read_mandate(ws))
+            if waiting:
+                result.status, result.blocker = "needs_researcher", " ".join(waiting)
+                phase("question", questions=waiting)
+            return bool(waiting)
+
+        def answers() -> str:
+            """The researcher's answers to the questions the setup stopped on, "" before any."""
+            held = mandates.read_mandate(self.ctx.workspace)
+            stopped = any(e.get("phase") == "question" for e in events)
+            return (_ANSWERED.format(answers=held.reason) if stopped and held and held.reason
+                    else "")
+
         def until_answered(request: Callable[[], str], part: str, revision: bool = False
                            ) -> bool:
             """Whether the lead completed ``request`` in ``part``: one that ends on what its
@@ -1447,7 +1484,7 @@ class Conductor:
             while True:
                 response = ask(request(), phase=part, revision=revision)
                 if answered(response):
-                    return True
+                    return part != "setup" or not asks(response.final_text or "")
                 if (response is None or response.outcome != "limit" or result.status != "stopped"
                         or self.ctx.workspace is None
                         or part == "setup" and not response.calls):
@@ -1482,6 +1519,19 @@ class Conductor:
                      if e["kind"] in ("phase", ALLOWANCE_CAP_EVENT)), {})
         if last.get("kind") == ALLOWANCE_CAP_EVENT and last.get("blocker"):
             return blocked(last["blocker"])
+        if last.get("phase") == "question":
+            if reply:
+                raise MyrmidonError("a reply answers a review; the study waits on a question "
+                                    "of its setup, answered in its mandate")
+            if asks():
+                return self._closed(result)
+            question = question or mandates.read_mandate(self.ctx.workspace).question
+            # the setup the question stopped goes on with its answer
+            resume = mandates.holding(self.ctx.workspace) is not None
+        elif (self.spec is None and setup and events[-1] is record
+              and record["result"]["outcome"] == "completed"
+              and asks(record["result"]["final_text"] or "")):
+            return self._closed(result)  # the process ended before the stop was recorded
         if not resume and self.spec is not None:
             from myrmidon.orchestration.spec import build_spec
 
@@ -1496,7 +1546,7 @@ class Conductor:
         elif not resume:
             phase("setup")
             if not until_answered(lambda: situation(self.ctx, PURPOSES["setup"])
-                                  + _setup(question), "setup"):
+                                  + _setup(question) + answers(), "setup"):
                 return self._closed(result)
         if self.ctx.workspace is None:
             return self._closed(result)
@@ -1572,7 +1622,8 @@ class Conductor:
         if (not passed("pre_spend", proposal) and not carried and not self._waived(proposal)
                 and not self._reviewed("pre_spend", question, lambda issues: until_answered(
                     lambda: situation(self.ctx, PURPOSES["revise"])
-                    + (result.guide if result.guided else _setup(question)) + "\n" + issues,
+                    + (result.guide if result.guided else _setup(question)) + answers()
+                    + "\n" + issues,
                     "setup", revision=True), result, transcript)):
             return self._closed(result)
         proposal = snapshot("pre_spend")
