@@ -1403,6 +1403,20 @@ class Conductor:
             return (reply is not None and reply.outcome == "completed"
                     and reply.stop == StopReason.COMPLETED and self.ctx.workspace is not None)
 
+        def until_answered(request: Callable[[], str], part: str, revision: bool = False
+                           ) -> bool:
+            """Whether the lead completed ``request`` in ``part``: one that ends on what its
+            episode allows is asked again in a new session (``ask`` stops the study at
+            ``MAX_ALLOWANCE_STOPS`` in a row, or at its ceiling); the proposal and the report
+            stay the lead's to write."""
+            while True:
+                response = ask(request(), phase=part, revision=revision)
+                if answered(response):
+                    return True
+                if (response is None or response.outcome != "limit" or result.status != "stopped"
+                        or self.ctx.workspace is None):
+                    return False
+
         def phase(name, **details):
             transcript.emit("phase", phase=name, **details)
 
@@ -1445,8 +1459,8 @@ class Conductor:
                 return blocked("; ".join(built.problems))
         elif not resume:
             phase("setup")
-            task = situation(self.ctx, PURPOSES["setup"]) + _SETUP.format(question=question)
-            if not answered(ask(task, phase="setup")):
+            if not until_answered(lambda: situation(self.ctx, PURPOSES["setup"])
+                                  + _SETUP.format(question=question), "setup"):
                 return self._closed(result)
         if self.ctx.workspace is None:
             return self._closed(result)
@@ -1520,9 +1534,9 @@ class Conductor:
         carried = resume and began and proposal["guided"] and "pre_spend" not in revising and any(
             e.get("checkpoint") == "pre_spend" and e.get("kind") == REVIEW_EVENT for e in events)
         if (not passed("pre_spend", proposal) and not carried and not self._waived(proposal)
-                and not self._reviewed("pre_spend", question, lambda issues: answered(ask(
-                    situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n" + issues,
-                    phase="setup", revision=True)), result, transcript)):
+                and not self._reviewed("pre_spend", question, lambda issues: until_answered(
+                    lambda: situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n"
+                    + issues, "setup", revision=True), result, transcript)):
             return self._closed(result)
         proposal = snapshot("pre_spend")
         if not proposal["approval"]:
@@ -1780,20 +1794,6 @@ class Conductor:
                         first=_draft_instruction(path) if path else _OUTSTANDING,
                         guide=result.guide, brief=_DIGEST_IN_BRIEF,
                         digest=digest(), report=report))
-
-        def until_answered(request: Callable[[], str], part: str, revision: bool = False
-                           ) -> bool:
-            """Whether the lead completed ``request`` in ``part``: one that ends on what its
-            episode allows is asked again in a new session (``ask`` stops the study at
-            ``MAX_ALLOWANCE_STOPS`` in a row, or at its ceiling); the report stays the
-            lead's to write."""
-            while True:
-                response = ask(request(), phase=part, revision=revision)
-                if answered(response):
-                    return True
-                if (response is None or response.outcome != "limit" or result.status != "stopped"
-                        or self.ctx.workspace is None):
-                    return False
 
         def synthesize(prompt, part="analysis"):
             before = snapshot("pre_spend")

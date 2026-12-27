@@ -440,3 +440,53 @@ def test_a_success_claim_cannot_override_a_binding_limit(study, tmp_path):
     results = read_role_results(Workspace.open(ctx.workspace.root))
     assert results and all(r.outcome == "limit" and r.reason == "model_calls" for r in results)
     assert submissions == [] and not mandate.approvals(ctx.workspace)
+
+
+# (the study's assignments in order: who works it, what they call, whether it ends on its
+# session's tokens; how the workflow then stands). The calls of the first setup are the
+# proposal's, split at the limit: the session after it writes the mandate the one before
+# left owing. The same of a revision; and a lead that reaches its limit every time
+LEAD, CRITIC = "lead", "critic"
+LIMITED_SETUPS = {
+    "setup": ([(LEAD, ["protocol"], True), (LEAD, ["mandate"], False),
+               (CRITIC, "approve", False)], True),
+    "revision": ([(LEAD, ["protocol", "mandate"], False), (CRITIC, "revise", False),
+                  (LEAD, ["protocol"], True), (LEAD, ["mandate"], False),
+                  (CRITIC, "approve", False)], True),
+    "every-session": ([(LEAD, ["protocol"], True)] * 3, False),
+}
+
+
+@pytest.mark.parametrize("case", LIMITED_SETUPS)
+def test_a_proposal_goes_on_in_a_new_session_after_a_session_limit(study, tmp_path, case):
+    from myrmidon.orchestration.conductor import conduct, read_role_results
+
+    ctx, files, submissions = study
+    steps, proposed = LIMITED_SETUPS[case]
+    calls = {"protocol": ("protocol_write", proposal(files, 500)),
+             "mandate": ("mandate_write", {"question": QUESTION, "ceiling_core_h": 10.0})}
+    requests, waiting = [], list(steps)
+
+    class Limited(ScriptedRunner):
+        def run(self, request, cancel):
+            requests.append(request)
+            role, _, limited = waiting.pop(0)
+            assert request.role == role
+            reply = super().run(request, cancel)
+            return replace(reply, outcome="limit", reason="session_tokens",
+                           final_text=None) if limited else reply
+
+    runner = Limited([([calls[name] for name in made], "Done.") if role == LEAD else (
+        [], verdict(made, *["Say why."] * (made == "revise"))) for role, made, _ in steps],
+        tmp_path, ctx.workspace.root)
+    result = conduct(ctx, QUESTION, runner=runner)
+    assert not waiting, (result.status, result.blocker)
+    assert (result.status, result.awaits_approval) == ("needs_researcher", proposed)
+    assert [r.outcome for r in read_role_results(ctx.workspace)] == [
+        "limit" if limited else "completed" for *_, limited in steps]
+    for before, after, step in zip(requests, requests[1:], steps, strict=False):
+        if step[2]:  # the handoff states what the session before it did
+            assert (after.phase, after.round) == (before.phase, before.round)
+            assert after.handoff and "protocol_write" in after.handoff
+            assert after.task.endswith(before.task.removeprefix(before.handoff).split("\n\n")[-1])
+    assert submissions == [] and not mandate.approvals(ctx.workspace)

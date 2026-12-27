@@ -265,7 +265,9 @@ counts each token once, in place of `[session] max_episode_tokens`, and
 `model_calls` defaults to 40 for the lead and 6 for a review. An operator keeps
 its fixed allowance for one stopped run, which these can only lower. A call
 starts only if the size of its request and its output cap fit in what is left, so
-leave `session_tokens` room for them. The study's own ceilings hold for every role.
+leave `session_tokens` room for them. A lead session that ends on a limit is followed
+by a new one that starts from the study's record; after three in a row the study waits
+for you. The study's own ceilings hold for every role.
 
 A flag overrides the settings for that run. `--model` and `--endpoint` set the
 lead's, `--max-turns` its model calls, `--critic-model`, `--critic-endpoint`, `--operator-model` and

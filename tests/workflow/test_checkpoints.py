@@ -679,7 +679,10 @@ def test_native_retry_cannot_spend_another_call(ws_ctx, tmp_path, monkeypatch):
     runner = WorkflowRunner("fake", ws_ctx, transcript_dir=tmp_path, max_turns=1,
                             lead_completion_fn=unavailable)
     runner.run(recorded.QUESTION)
-    assert len(attempts) == 1
+    # each session the workflow opened made the one call it allows
+    sessions = [e["result"]["usage"]["model_calls"] for e in runner.journal.events()
+                if e["kind"] == "role_result"]
+    assert sessions == [1] * len(attempts)
 
 
 def test_unsettled_relay_hold_survives_a_restart_and_runner_change(study, tmp_path):
