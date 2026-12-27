@@ -87,6 +87,9 @@ Checkpoint = Literal["pre_spend", "post_analysis"]
 
 #: revisions a critic may ask of the lead at one checkpoint
 MAX_REVISIONS = 1
+#: the model calls one session of the lead and one review may make unless the role's
+#: settings state them
+LEAD_MODEL_CALLS, CRITIC_MODEL_CALLS = 40, 6
 #: times the lead is asked at one check the walk stops at for its decision
 #: (``pipeline._undecided``) before the next stops the study for the researcher; a turn that
 #: ended on what it was allowed, or to wait on a running job, is not one of them
@@ -608,8 +611,9 @@ def assignment(ctx: ToolContext, role: Role, phase: str, instructions: str, task
 
 
 def review_request(ctx: ToolContext, snapshot: dict, *, prompt: str, images: bool,
-                   study_tokens: int | None, session_tokens: int, model_calls: int = 6,
-                   digest: dict | None = None, replied: str = "", round: int = 0) -> RoleRequest:
+                   study_tokens: int | None, session_tokens: int,
+                   model_calls: int = CRITIC_MODEL_CALLS, digest: dict | None = None,
+                   replied: str = "", round: int = 0) -> RoleRequest:
     """Give the reviewer the evidence for exactly one revision of the study."""
     checkpoint = snapshot["checkpoint"]
     if not prompt:
@@ -728,7 +732,8 @@ def read_role_results(ws) -> list[RoleResult]:
 
 
 def conduct(ctx: ToolContext, question: str, *, runner: Runner, resume: bool = False,
-            reply: str = "", spec: Path | None = None, max_turns: int = 40) -> WorkflowResult:
+            reply: str = "", spec: Path | None = None,
+            max_turns: int | None = None) -> WorkflowResult:
     """Conduct an open study with one injected runner for all roles."""
     def bind(request):
         return runner, request
@@ -874,7 +879,7 @@ class Conductor:
 
     def __init__(self, ctx: ToolContext, *, journal: Journal,
                  bind: Callable[[RoleRequest], tuple[Runner, RoleRequest]],
-                 max_turns: int = 40, images: bool = True, spec: Path | None = None,
+                 max_turns: int | None = None, images: bool = True, spec: Path | None = None,
                  start_lead: Callable | None = None):
         self.ctx = ctx
         self.journal = journal
@@ -883,7 +888,12 @@ class Conductor:
         study = _journal(ctx.workspace) if ctx.workspace else journal
         self.charges = journal if journal.path == study.path else study
         self.bind = bind
-        self.max_turns = max_turns
+        # the model calls of one lead session: the caller's, else the role's settings'
+        self.max_turns = (self._role_limit("lead", "model_calls", LEAD_MODEL_CALLS)
+                          if max_turns is None else max_turns)
+        # one diagnosis, whatever the sessions it takes: the settings can only lower it
+        self.operator_turns = min(OPERATOR_TURN_LIMIT, self._role_limit(
+            "operator", "model_calls", OPERATOR_TURN_LIMIT))
         self.images = images
         self.spec = spec
         self.start_lead = start_lead
@@ -1057,7 +1067,7 @@ class Conductor:
 
     def _finish_operator(self, key, stage, submission, digest, turns_left, response):
         claim_operator_turn(self.ctx.workspace, digest, submission,
-                            through=OPERATOR_TURN_LIMIT - turns_left + response.calls)
+                            through=self.operator_turns - turns_left + response.calls)
         self.journal.emit("phase", phase="operator_finished", stage=stage, submission=submission,
                           episode_id=key, n_turns=response.turns,
                           prompt_tokens=response.usage["prompt_tokens"],
@@ -1172,11 +1182,18 @@ class Conductor:
         command = _resume_command(self.ctx.workspace, self.ctx.backend)
         return max(0, limit - used), reason + (f", then `{command}`" if command else "")
 
-    def _episode_budget(self) -> int:
-        """The tokens one episode may take, each counted once; what its calls are billed
+    def _role_limit(self, role: Role, name: str, default: int) -> int:
+        """A limit of one session as the role's settings state it, else ``default``."""
+        held = self.ctx.config.roles.get(role)
+        return (held and getattr(held.limits, name)) or default
+
+    def _episode_budget(self, role: Role) -> int:
+        """The tokens one episode of a role may take, each counted once: its settings'
+        ``session_tokens``, else ``max_episode_tokens``. What its calls are billed
         is held to the session's ``max_episode_billed`` for the lead, and for every role to
         what the study may still spend (``_allowance``)."""
-        return self.ctx.config.session.max_episode_tokens
+        return self._role_limit(role, "session_tokens",
+                                self.ctx.config.session.max_episode_tokens)
 
     def run(self, question: str, *, resume: bool = False, reply: str = "") -> WorkflowResult:
         """The workflow from its start, or — ``resume`` — from the researcher's approval on,
@@ -1250,9 +1267,10 @@ class Conductor:
                              else "") + f"{e['tokens']} tokens summed over its calls"
                           for e in spent)
                       + f" (an episode allows {self.max_turns} turns, "
-                      f"{self.ctx.config.session.max_episode_tokens} tokens counted once and "
+                      f"{self._episode_budget('lead')} tokens counted once and "
                       f"{self.ctx.config.session.max_episode_billed} summed over its calls: "
-                      "[session] max_episode_tokens, max_episode_billed)")
+                      "[session] max_episode_tokens, max_episode_billed, or "
+                      "[roles.lead.limits])")
             transcript.emit(ALLOWANCE_CAP_EVENT, stops=len(spent), blocker=reason)
             blocked(reason)
             return True
@@ -1293,7 +1311,7 @@ class Conductor:
             request = assignment(
                 self.ctx, "lead", phase, instructions, prompt, model_calls=self.max_turns,
                 round=int(revision), handoff=position,
-                study_tokens=left, session_tokens=self._episode_budget(),
+                study_tokens=left, session_tokens=self._episode_budget("lead"),
                 billed_tokens=self.ctx.config.session.max_episode_billed,
                 watch_event=watch_event, stop_on_wait=check, mandate_digest=execution_approval)
             reply = self._assign(request)
@@ -1612,7 +1630,7 @@ class Conductor:
                     return False
                 approval = proposal["approval"]
                 submission = work.submission
-                turns_left = OPERATOR_TURN_LIMIT - (work.operator_turns or 0)
+                turns_left = self.operator_turns - (work.operator_turns or 0)
                 history = transcript.events()
                 previous = {entry["episode_id"] for entry in history
                             if entry.get("phase") == "operator"
@@ -1626,7 +1644,7 @@ class Conductor:
                             f"({finished['stop_reason']}). Review the stopped attempt.")
                     return False
                 used = self._operator_tokens(previous)
-                token_budget = min(left, min(self.ctx.config.session.max_episode_tokens,
+                token_budget = min(left, min(self._episode_budget("operator"),
                                              OPERATOR_TOKEN_LIMIT) - used)
                 if turns_left <= 0 or token_budget <= 0:
                     limit = "turn" if turns_left <= 0 else "token"
@@ -1821,7 +1839,9 @@ class Conductor:
                         return False
                     request = review_request(
                         self.ctx, snapshot, images=self.images, round=revision,
-                        session_tokens=self._episode_budget(), study_tokens=left,
+                        session_tokens=self._episode_budget("critic"), study_tokens=left,
+                        model_calls=self._role_limit("critic", "model_calls",
+                                                     CRITIC_MODEL_CALLS),
                         prompt=QUESTION_HEAD + question if question else "", replied=replied,
                         digest=self._digest() if checkpoint == "post_analysis" else None)
                     response = self._assign(request, snapshot)

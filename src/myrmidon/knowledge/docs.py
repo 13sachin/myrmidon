@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Sequence
 from functools import cache
 from pathlib import Path
 
@@ -33,7 +34,8 @@ from pydantic import BaseModel, Field, field_validator
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, SkillHit, failed
 from myrmidon.core.study_spec import workflows
-from myrmidon.core.tool import ToolContext, recorded
+from myrmidon.core.tool import Refused, ToolContext, recorded
+from myrmidon.core.validation import Precondition
 from myrmidon.knowledge import workflow_knowledge_files
 from myrmidon.text import YAML_LOADER
 
@@ -382,14 +384,15 @@ def skill_catalogue() -> list[tuple[str, str]]:
             for path in study_skills()]
 
 
-def skill_opening() -> dict | None:
+def skill_opening(given: Sequence[str] | None = None) -> dict | None:
     """The tool a native session's first turn must call: `skill_lookup`, with the skills as
     a closed choice and each one's "use when" in front of the model.
 
     Smaller models do not call `skill_lookup` on their own, and a study driven without its
     skill fails the checks the skill names. The choice stays the model's; the runtime only
-    makes choosing the first step. None when no skill ships."""
-    skills = skill_catalogue()
+    makes choosing the first step. ``given`` are the skills the session's role is given,
+    where its settings list them. None when there is none to choose."""
+    skills = [s for s in skill_catalogue() if given is None or s[0] in given]
     if not skills:
         return None
     menu = "\n".join(f"- {name}: {description}" for name, description in skills)
@@ -479,11 +482,18 @@ def lookup_skill(ctx: ToolContext, params: SkillLookupRequest) -> Observation:
     """
     root = ctx.workspace.root if ctx.workspace else None
     shared = topics()
-    skills = {path.parent.name: path for path in study_skills()}
+    shipped = {path.parent.name: path for path in study_skills()}
+    skills = {name: path for name, path in shipped.items()
+              if ctx.skills is None or name in ctx.skills}
     named = params.topic or params.skill
 
     if named:
-        hit = _resolved(named, skills, shared)
+        hit = _resolved(named, shipped, shared)
+        if hit is not None and hit[0] == "skill" and hit[1] not in skills:
+            raise Refused([Precondition(
+                id="SKILL_OUTSIDE_ROLE",
+                message=f"the skill {hit[1]} is not among those this role is given",
+                suggestion="read one of " + ", ".join([*skills, *shared]))])
         if hit is None:
             return failed(
                 "SKILL_TOPIC_UNKNOWN" if params.topic else "SKILL_UNKNOWN",

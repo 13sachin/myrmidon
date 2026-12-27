@@ -185,6 +185,8 @@ class ToolContext:
     # the most characters of a file a result of this session holds as one page; None for
     # a client that states no such page
     page_chars: int | None = None
+    # the skills a workflow role is given; None: every one shipped
+    skills: tuple[str, ...] | None = None
 
     # Changing the active study cannot relax the session's restrictions.
     session_blinded: bool = False

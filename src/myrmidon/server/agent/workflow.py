@@ -11,6 +11,7 @@ from typing import Protocol, get_args
 from myrmidon.config import DEFAULT_HARNESS, RoleSettings
 from myrmidon.core.tool import ToolContext
 from myrmidon.errors import ConfigError
+from myrmidon.knowledge.docs import skill_catalogue, skill_opening
 from myrmidon.orchestration.conductor import (
     Checkpoint,
     Conductor,
@@ -30,6 +31,7 @@ from myrmidon.orchestration.roles import Role, RoleRequest, Runner
 from myrmidon.server.agent.loop import Episode, NativeRunner
 from myrmidon.server.agent.session import RoleModel, build_loop, image_capable
 from myrmidon.server.agent.transcript import Transcript, restored_history, tool_activity
+from myrmidon.server.tool_session import role_skills
 
 LEAD_EPISODE = "lead"
 ROLES = get_args(Role)
@@ -106,7 +108,9 @@ class NativeAgent:
     def start(self, instructions: str, *, fresh: bool) -> None:
         journal, history = self.workflow.journal, None
         if not fresh:
-            self.runner = self._runner(max_turns=self.workflow.max_turns)
+            self.runner = self._runner(
+                max_turns=self.workflow.max_turns,
+                opening=skill_opening(role_skills(self.workflow.ctx.config, self.role)))
             history = _saved_history(journal) if journal.path.exists() else None
         self.runner.start(journal, instructions, history=history, fresh=fresh)
 
@@ -168,8 +172,9 @@ def check_harness(name: str) -> str:
 
 
 def check_roles(settings: dict[str, RoleSettings]) -> None:
-    """Refuse settings that name a role or a harness there is not. An endpoint is checked
-    where it is resolved."""
+    """Refuse settings that name a role, a harness or a skill there is not. An endpoint is
+    checked where it is resolved."""
+    skills = [name for name, _ in skill_catalogue()]
     for role, held in settings.items():
         if role not in ROLES:
             raise ConfigError(f"unknown role {role!r} in [roles]: choose from {', '.join(ROLES)}")
@@ -177,13 +182,16 @@ def check_roles(settings: dict[str, RoleSettings]) -> None:
             check_harness(held.harness)
         except ConfigError as exc:
             raise ConfigError(f"[roles.{role}] {exc}") from None
+        if unknown := [name for name in held.skills or [] if name not in skills]:
+            raise ConfigError(f"[roles.{role}] unknown skill {', '.join(map(repr, unknown))}: "
+                              f"choose from {', '.join(skills)}")
 
 
 class WorkflowRunner(Conductor):
     """Conduct a study with an agent per role, each the model and the harness named for it."""
 
     def __init__(self, model: str, ctx: ToolContext, *, transcript_dir: Path,
-                 lead_completion_fn=None, critic_completion_fn=None, max_turns: int = 40,
+                 lead_completion_fn=None, critic_completion_fn=None, max_turns: int | None = None,
                  endpoint=None, images: bool | None = None, critic_model=None, critic_endpoint=None,
                  operator_model=None, operator_endpoint=None, operator_completion_fn=None,
                  spec: Path | None = None, harnesses: dict[str, str] | None = None):

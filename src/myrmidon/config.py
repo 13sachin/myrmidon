@@ -300,6 +300,14 @@ class SessionEnvelope(BaseModel):
 DEFAULT_HARNESS = "native"
 
 
+class RoleLimits(BaseModel, extra="forbid"):
+    """What one session of a role may use: the tokens each counted once
+    (``max_episode_tokens`` unless given) and the model calls."""
+
+    session_tokens: int | None = Field(default=None, ge=1)
+    model_calls: int | None = Field(default=None, ge=1)
+
+
 class RoleSettings(BaseModel, extra="forbid"):
     """Who fills one role of a workflow, ``[roles.<lead|critic|operator>]``: the model, the
     named endpoint that serves it and the harness it runs in. The critic and the operator
@@ -308,6 +316,9 @@ class RoleSettings(BaseModel, extra="forbid"):
     model: str | None = Field(default=None, min_length=1)
     endpoint: str | None = Field(default=None, min_length=1)
     harness: str = DEFAULT_HARNESS
+    #: the skills the role's ``skill_lookup`` lists and reads; unset, every one shipped
+    skills: list[str] | None = None
+    limits: RoleLimits = Field(default_factory=RoleLimits)
 
 
 class SandboxSettings(BaseModel):

@@ -37,6 +37,12 @@ SCHEMA_REMINDER = ('To see the schema already delivered in this assignment, call
 LAB_LEVEL_TOOLS = frozenset({"study_list", "study_attention", "study_create"})
 
 
+def role_skills(config, role: str) -> tuple[str, ...] | None:
+    """The skills the settings give a role; None where they list none."""
+    held = config.roles.get(role)
+    return None if held is None or held.skills is None else tuple(held.skills)
+
+
 def _unconditional_refusals(request: RoleRequest) -> frozenset[str]:
     """Tools unavailable regardless of the arguments supplied for this assignment."""
     refused = LAB_LEVEL_TOOLS | PERSON_ACTIONS
@@ -306,7 +312,8 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             WATCH_CANCEL_EVENT.reset(token)
 
     session = replace(ctx, config=config, unattended=True, person=None, recovery=None,
-                      page_chars=PAGE_CHARS, tool_scope=scope, actor=request.role)
+                      page_chars=PAGE_CHARS, tool_scope=scope, actor=request.role,
+                      skills=role_skills(config, request.role))
     channel = Channel()
     try:
         yield replace(request, tools=_catalogue(offered), channel=channel,

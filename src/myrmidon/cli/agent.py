@@ -352,7 +352,8 @@ def agent_workflow(
     operator_model: str = typer.Option("", help="model for a stopped stage's diagnostic"),
     operator_endpoint: str = typer.Option("", help="endpoint for a stopped stage's diagnostic, "
                                           "or 'none' to use the model provider directly"),
-    max_turns: int = typer.Option(40),
+    max_turns: int | None = typer.Option(None, help="model calls one lead session may make "
+                                         "(default: [roles.lead.limits], else 40)"),
     study: str = typer.Option("", "--study", help="study to work in; needed when the "
                               "project holds studies (with --resume, default: active)"),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),

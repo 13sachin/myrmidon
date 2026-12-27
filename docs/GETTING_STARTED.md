@@ -238,6 +238,8 @@ harness = "native"             # "native" (default) or "pi"
 
 [roles.critic]
 model = "openai/review-model"
+skills = ["classical-md", "trajectory-analysis"]
+limits = { session_tokens = 200000, model_calls = 8 }
 ```
 
 A critic or operator that names no model or endpoint takes the lead's. A role
@@ -245,10 +247,19 @@ that names no harness runs in `native`. With a lead model here, `workflow` needs
 no `--model`. A table in the project file replaces the machine's table for the
 same role.
 
+`skills` lists the skills the role's `skill_lookup` offers. A request for another
+one is refused. Shared topics stay readable, and without the key every shipped
+skill is offered. `limits` bounds one session of the role: `session_tokens`
+counts each token once, in place of `[session] max_episode_tokens`, and
+`model_calls` defaults to 40 for the lead and 6 for a review. An operator keeps
+its fixed allowance for one stopped run, which these can only lower. A call
+starts only if the size of its request and its output cap fit in what is left, so
+leave `session_tokens` room for them. The study's own ceilings hold for every role.
+
 A flag overrides the settings for that run. `--model` and `--endpoint` set the
-lead's, `--critic-model`, `--critic-endpoint`, `--operator-model` and
+lead's, `--max-turns` its model calls, `--critic-model`, `--critic-endpoint`, `--operator-model` and
 `--operator-endpoint` the other roles', and `--runner` the harness of all three.
-An unknown role, harness or endpoint stops the command before any model call and
+An unknown role, harness, endpoint or skill stops the command before any model call and
 lists the names it could be.
 
 ### Conduct a workflow with Pi

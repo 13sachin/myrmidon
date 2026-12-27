@@ -377,6 +377,8 @@ def test_workflow_role_overrides_and_telemetry(
 @pytest.mark.parametrize("settings,args,named", [
     ('[roles.referee]\nmodel = "m"\n', [], ("referee", "lead", "critic", "operator")),
     ('[roles.critic]\nharness = "cursor"\n', [], ("cursor", "critic", "native", "pi")),
+    ('[roles.critic]\nskills = ["alchemy"]\n', [],
+     ("alchemy", "classical-md", "trajectory-analysis")),
     ("", ["--runner", "cursor"], ("cursor", "native", "pi")),
     ('[roles.critic]\nendpoint = "absent"\n', [], ("absent", "lab")),
     ('[roles.lead]\nmodle = "m"\n', [], ("roles.lead.modle",)),

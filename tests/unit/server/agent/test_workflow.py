@@ -26,6 +26,7 @@ from tests.unit.workflows.test_force_matching import (
     recorded_calibration,
 )
 
+from myrmidon.config import RoleSettings
 from myrmidon.core import mandate as mandates
 from myrmidon.core.simulation import read_protocol, write_protocol
 from myrmidon.core.tool import REGISTRY
@@ -388,6 +389,29 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
         (v.checkpoint, v.n_turns, v.stop_reason.value) for v in result.critic_verdicts]
     assert [v.n_turns for v in result.critic_verdicts] == [2, 1]
     assert ws_ctx.config.tool_profile == "study"
+
+
+@pytest.mark.parametrize("max_turns,calls", [(None, 7), (3, 3)])
+def test_each_role_is_held_to_its_own_settings(ws_ctx, tmp_path, monkeypatch, max_turns, calls):
+    _drafted(ws_ctx, monkeypatch)
+    ws_ctx.config.roles = {
+        "lead": RoleSettings(limits={"model_calls": 7}, skills=["trajectory-analysis"]),
+        "critic": RoleSettings(limits={"model_calls": 2, "session_tokens": 300_000}),
+        "operator": RoleSettings(limits={"model_calls": 5})}
+    eps = tmp_path / "eps"
+    runner = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=eps, max_turns=max_turns, images=True,
+        lead_completion_fn=scripted(did()),
+        critic_completion_fn=scripted(says("approve"), says("approve")))
+    assert runner.run(QUESTION).status == "completed"
+    assert runner.operator_turns == 5
+    held = [(e["role"], e["limits"]["model_calls"], e["limits"]["session_tokens"])
+            for e in _events(eps, LEAD_EPISODE) if e["kind"] == "role_assignment"]
+    everyone = ws_ctx.config.session.max_episode_tokens
+    assert held == [("lead", calls, everyone), ("critic", 2, 300_000), ("critic", 2, 300_000)]
+    opening, = model_calls(_events(eps, LEAD_EPISODE))[0]["tools"]
+    assert opening["function"]["parameters"]["properties"]["skill"]["enum"] == [
+        "trajectory-analysis"]
 
 
 BOUND = {"claim": "the ligand stays bound", "status": "supported", "deliverables": ["rmsd"]}
@@ -1062,7 +1086,7 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
     # answer's 50, so the third is the last 250 allow: two reads, then its account. Each
     # call is billed 150, so the third is also the last that 500 billed tokens allow
     if bound == "once":
-        monkeypatch.setattr(WorkflowRunner, "_episode_budget", lambda self: 250)
+        ws_ctx.config.roles = {"lead": RoleSettings(limits={"session_tokens": 250})}
     else:
         ws_ctx.config.session.max_episode_billed = 500
     allowance, left, sent = WorkflowRunner._allowance, {"asks": 0}, []

@@ -10,6 +10,7 @@ from threading import Event
 import pytest
 from jsonschema import Draft202012Validator
 
+from myrmidon.config import RoleSettings
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
 from myrmidon.orchestration.conductor import assignment
@@ -99,6 +100,22 @@ def test_assignment_cannot_be_extended(ws_ctx, role, name, args):
         obs = request.channel.call(name, args)
         assert obs.error.code == "ASSIGNMENT_SCOPE"
         assert not ws_ctx.workspace.ledger.get(obs.provenance_id).ok
+
+
+def test_a_role_reads_only_the_skills_its_settings_list(ws_ctx):
+    ws_ctx.config.roles = {"critic": RoleSettings(skills=["classical-md"])}
+
+    def lookup(role, **args):
+        with tool_session(ws_ctx, task(ws_ctx, role), Event()) as request:
+            return request.channel.call("skill_lookup", args)
+
+    assert [s.name for s in lookup("critic").skills] == ["classical-md"]
+    assert "trajectory-analysis" not in lookup("critic").content
+    assert lookup("critic", skill="classical-md").ok
+    withheld = lookup("critic", skill="Trajectory Analysis")
+    assert (withheld.error.code, withheld.failure) == ("SKILL_OUTSIDE_ROLE", "gate_refused")
+    assert lookup("critic", topic="study-review").ok
+    assert lookup("lead", skill="trajectory-analysis").ok
 
 
 @pytest.mark.parametrize("name", ["job_status", "job_cancel", "stage_inspect"])
