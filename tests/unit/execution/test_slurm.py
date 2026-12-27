@@ -417,6 +417,21 @@ def test_a_model_written_command_is_wrapped_and_an_engine_command_is_not(tmp_pat
             "export LABEL=data" in lines) == (wrapped, wrapped, not wrapped)
 
 
+# (the policy file, the tasks booked, whether the command is kept from its step's variables):
+# a script of one task starts programs of its own; one of several is an MPI program's ranks
+ALONE = [("/study/.myrmidon/sandbox-1.json", 1, True),
+         ("/study/.myrmidon/sandbox-1.json", 4, False), (None, 1, False)]
+
+
+@pytest.mark.parametrize("policy,ntasks,alone", ALONE)
+def test_only_a_confined_command_of_one_task_is_kept_from_its_steps_variables(
+        tmp_path, policy, ntasks, alone):
+    spec = JobSpec(argv=["analysis.py"], cwd=tmp_path, sandbox=policy,
+                   resources=Resources(ntasks=ntasks))
+    lines = SlurmBackend().render_script(spec, "job").splitlines()
+    assert ("--alone" in next(line for line in lines if "analysis.py" in line)) == alone
+
+
 def _coupled(tmp_path) -> list[str]:
     """A coupled run's batch script under one multi-prog step: CPMD on four ranks, GROMACS on
     two."""

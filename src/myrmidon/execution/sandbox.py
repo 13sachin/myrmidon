@@ -315,17 +315,30 @@ def confine(allow: Allowlist) -> None:
         os.close(ruleset)
 
 
-def wrapped(argv: list[str], policy: str, env: dict[str, str]) -> list[str]:
+#: what a job step's launcher tells the one process it started of its place in the step: the
+#: process manager's variables and Slurm's of the step. The allocation's (its id, its nodes,
+#: its cores per task) say what the job holds, and stay.
+_STEP_VARIABLES = ("PMI_", "PMI2_", "PMIX_", "SLURM_STEP", "SLURM_PMI", "SLURM_MPI_TYPE",
+                   "SLURM_SRUN_COMM_", "SLURM_PROCID", "SLURM_LOCALID", "SLURM_NODEID",
+                   "SLURM_GTIDS", "SLURM_TASK_PID", "SLURM_LAUNCH_NODE_IPADDR")
+
+
+def wrapped(argv: list[str], policy: str, env: dict[str, str], *,
+            alone: bool = False) -> list[str]:
     """``argv`` run confined to the allowlist in the file ``policy``: this module first, which
     confines itself and becomes the command (on a node whose kernel cannot, it ends with
-    ``SANDBOX_UNAVAILABLE`` before the command starts)."""
+    ``SANDBOX_UNAVAILABLE`` before the command starts). ``alone``: the command is the only
+    task of its job step, so it is not told of the step (``_STEP_VARIABLES``): an MPI program
+    it starts would take itself for the step's own task and look for a process manager the
+    sandbox closes to it."""
     # No startup hooks or imports from cwd. Apply the guest environment inside the
     # sandbox, including settings the dynamic loader consumes before Python starts.
     # env treats a leading argument containing '=' as an assignment, even after --.
     if "=" in argv[0]:
         argv = ["/bin/bash", "-c", 'exec -- "$@"', "job-payload", *argv]
     return [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--policy", policy,
-            "--", "/usr/bin/env", "--", *(f"{k}={v}" for k, v in env.items()), *argv]
+            *(["--alone"] if alone else []), "--", "/usr/bin/env", "--",
+            *(f"{k}={v}" for k, v in env.items()), *argv]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -335,6 +348,8 @@ def main(argv: list[str] | None = None) -> int:
         "command: every child it starts is held to the same policy.")
     parser.add_argument("--policy", required=True, type=Path,
                         help="a JSON allowlist: read and write roots, TCP ports, udp")
+    parser.add_argument("--alone", action="store_true",
+                        help="keep the job step's launcher variables from the command")
     parser.add_argument("command", nargs=argparse.REMAINDER,
                         help="-- then the command to run confined")
     args = parser.parse_args(argv)
@@ -346,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
     except SandboxUnavailable as exc:
         sys.stderr.write(f"{exc}\n")
         return 3
+    if args.alone:
+        for name in [name for name in os.environ if name.startswith(_STEP_VARIABLES)]:
+            del os.environ[name]
     os.execvp(command[0], command)
     return 1
 

@@ -126,6 +126,30 @@ def test_a_confined_child_cannot_write_protected_records(tmp_path):
     assert found == [errno.EACCES] * len(protected)
 
 
+@kernel
+@pytest.mark.parametrize("alone", [True, False])
+def test_a_command_alone_in_its_job_step_sees_the_allocation_and_not_the_step(
+        tmp_path, monkeypatch, alone):
+    """An MPI program that reads its step's process-manager variables expects to have been
+    started by it; the allocation's variables size what a script runs."""
+    step = {"PMI_RANK": "0", "PMIX_NAMESPACE": "slurm.1.0", "SLURM_STEP_ID": "0",
+            "SLURM_STEPID": "0", "SLURM_PROCID": "0", "SLURM_PMIXP_ABORT_AGENT_PORT": "1"}
+    job = {"SLURM_JOB_ID": "1", "SLURM_CPUS_PER_TASK": "4", "OMP_NUM_THREADS": "4"}
+    for name, value in {**step, **job}.items():
+        monkeypatch.setenv(name, value)
+    policy = tmp_path / "policy.json"
+    policy.write_text(INTERPRETER.to_json())
+    out = subprocess.run(
+        sandbox.wrapped([sys.executable, "-I", "-c",
+                         "import json, os; print(json.dumps(dict(os.environ)))"],
+                        str(policy), {"LABEL": "data"}, alone=alone),
+        capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    seen = json.loads(out.stdout)
+    assert {**job, "LABEL": "data"}.items() <= seen.items()
+    assert set(step) & set(seen) == (set() if alone else set(step))
+
+
 def test_a_kernel_without_the_feature_is_refused_by_name(monkeypatch):
     monkeypatch.setattr(sandbox, "abi", lambda: 3)
     with pytest.raises(SandboxUnavailable) as refused:

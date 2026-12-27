@@ -88,12 +88,14 @@ class JobSpec(BaseModel):
 
 def confined(spec: JobSpec) -> list[str]:
     """The job's command as a backend writes it: a model-written one wrapped in the sandbox
-    (``JobSpec.sandbox``), an engine's as it is."""
+    (``JobSpec.sandbox``), told of its job step only when it is several tasks of one; an
+    engine's as it is."""
     if spec.sandbox is None:
         return spec.argv
     from myrmidon.execution.sandbox import wrapped
 
-    return wrapped(spec.argv, spec.sandbox, spec.env)
+    return wrapped(spec.argv, spec.sandbox, spec.env,
+                   alone=(spec.mpi_ranks or spec.resources.ntasks) == 1)
 
 
 def scan_lines(spec: JobSpec, run: list[str]) -> list[str]:
