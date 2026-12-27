@@ -51,7 +51,7 @@ if mode != "study":
         socket.create_connection(("127.0.0.1", 1))
     except PermissionError:
         report["denied"].append("tcp")
-    messages.append({"role": "user", "content": json.dumps(report)})
+    messages.append({"role": "tool", "tool_call_id": "report", "content": json.dumps(report)})
 
 while True:
     message = inference()
