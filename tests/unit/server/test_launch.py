@@ -189,3 +189,6 @@ def test_only_the_private_codex_config_approves_the_servers_tools(tmp_path, monk
     pasted = tomllib.loads(show("codex"))["mcp_servers"]["myrmidon"]
     assert "default_tools_approval_mode" not in pasted
     assert pasted["tool_timeout_sec"] == server["tool_timeout_sec"]
+    # The server takes seconds to start: Codex waits for it rather than send a turn without it.
+    for entry in (server, pasted):
+        assert entry["required"] is True and entry["startup_timeout_sec"] == 60

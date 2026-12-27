@@ -243,9 +243,14 @@ def _where(desc: ClientDescriptor) -> str:
 
 
 def codex_server(entry: dict, name: str = SERVER_NAME) -> str:
-    """The stdio bridge in Codex's MCP table, shared by manual and session configs."""
+    """The stdio bridge in Codex's MCP table, shared by manual and session configs.
+
+    The server takes seconds to start and Codex can send its first turn without the tools
+    of a server it does not require, so the entry requires it and allows for the start-up.
+    """
     return (f"[mcp_servers.{name}]\ncommand = {json.dumps(entry['command'])}\n"
             f"args = {json.dumps(entry['args'])}\n"
+            "required = true\nstartup_timeout_sec = 60\n"
             f"tool_timeout_sec = {entry['timeout']}")
 
 
