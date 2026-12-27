@@ -13,6 +13,7 @@ from myrmidon.core.tool import REGISTRY, ToolContext
 from myrmidon.engines.discovery import EngineInfo
 from myrmidon.engines.process import Completed
 from myrmidon.execution import simulated
+from myrmidon.execution.jobstore import JobStore
 from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.knowledge.inputsets import InputSetStore
 from myrmidon.knowledge.methods import ProtocolStore
@@ -25,6 +26,21 @@ FIXTURE_INPUTSETS = Path(__file__).parent / "fixtures" / "inputsets"
 
 def fixture_sets() -> InputSetStore:
     return InputSetStore(builtin_path=FIXTURE_INPUTSETS)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def no_disk_sync():
+    """A test's job store does not wait for the disk: nothing here outlives a power cut."""
+    connect = JobStore._conn
+
+    def unsynced(store):
+        conn = connect(store)
+        conn.execute("PRAGMA synchronous=OFF")
+        return conn
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(JobStore, "_conn", unsynced)
+        yield
 
 
 @pytest.fixture(autouse=True)

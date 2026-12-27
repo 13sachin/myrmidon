@@ -64,7 +64,7 @@ def relay():
                      ceiling=Ceiling(limit, uncached_limit or limit),
                      transport=endpoint and httpx.MockTransport(endpoint), **settings)
         server = made.serve()
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         started.append(server)
         return made, f"http://127.0.0.1:{server.server_address[1]}"
 
