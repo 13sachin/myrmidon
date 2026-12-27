@@ -117,21 +117,12 @@ _SUBSCRIPTION_PATHS = {
 _RESPONSE_FIELDS = {"model", "input", "instructions", "tools", "tool_choice",
                     "parallel_tool_calls", "reasoning", "store", "stream", "include",
                     "prompt_cache_key", "text", "client_metadata"}
-#: what may follow the opening, by type, and the keys each may carry beside its type: the
-#: model's own replies and the results of its calls
-_REPLY_ITEMS = {
-    "reasoning": {"id", "summary", "content", "encrypted_content", "status"},
-    "function_call": {"id", "call_id", "name", "arguments", "status"},
-    "custom_tool_call": {"id", "call_id", "name", "input", "status"},
-    "function_call_output": {"id", "call_id", "output", "status"},
-    "custom_tool_call_output": {"id", "call_id", "output", "status"},
-    "message": {"id", "role", "content", "phase", "status"},
-}
-#: the keys of an item that hold a string where they are given
-_TEXT_KEYS = ("id", "call_id", "name", "status", "phase")
-#: the opening items: the tools, the instructions and the task
-_LISTED = {"type", "tools", "id", "role"}
-_OPENING = {"type", "role", "content", "id"}
+#: the namespace the relay offers the role's tools under, where the client asks for one
+_NAMESPACE = {"type": "namespace", "name": "functions", "description": ""}
+#: the settings a request may choose, each among the values it may take
+_REASONING = {"summary": ("auto", "concise", "detailed", "none"), "context": ("all_turns",)}
+_VERBOSITY = ("low", "medium", "high")
+_INCLUDE = ("reasoning.encrypted_content",)
 #: how a request may let the model choose among the role's tools
 _TOOL_CHOICES = ("auto", "none", "required")
 #: the tools whose calls read a study and leave it where it was
@@ -256,102 +247,111 @@ class AssignmentMeter:
         return dict(model=self.request.model_route, messages_sha256=digest(messages),
                     tools_sha256=digest(tools)) if self.request.runner_info else {}
 
-    def reserve_response(self, data: dict) -> int | None:
-        """Validate a Responses request and reserve its input and ``DEFAULT_OUTPUT``.
+    def reserve_response(self, data: dict) -> tuple[int | None, dict]:
+        """Validate a Responses request, reserve its input and ``DEFAULT_OUTPUT``, and return
+        the reservation with the request to forward in its place.
 
         The client must offer the role's tools by name and nothing else, at the role's
         reasoning effort. It may simplify their schemas and resize or drop an image, so the
         assignment's own go to the model. Each later item is one of the shapes the model's
-        turns leave (``_REPLY_ITEMS``), and carries text alone: no item asks the endpoint to
-        fetch, search or read anything outside the assignment."""
+        turns leave (``_REPLY_ITEMS``), and carries text alone. What is forwarded the relay
+        builds from the assignment and from the request's strings and settings, never an
+        object of the client's: no item asks the endpoint to fetch, search or read anything
+        outside the assignment."""
         request, items = self.request, data["input"]
-        tools, instructions = data.get("tools") or [], data.get("instructions") or ""
-        if not tools and items[0]["type"] == "additional_tools":
-            listed, items = _shape(items[0], _LISTED), items[1:]
-            tools = listed["tools"]
-            if listed.get("role", "developer") != "developer":
-                raise ValueError
-        if not instructions and items[0].get("role") == "developer":
-            (part,), items = _shape(items[0], _OPENING, "message")["content"], items[1:]
-            instructions = _shape(part, {"type", "text"}, "input_text")["text"]
-        if len(tools) == 1 and tools[0]["type"] == "namespace":
-            tools = _shape(tools[0], {"type", "name", "description", "tools"})["tools"]
-        task, *images = _shape(items[0], _OPENING, "message")["content"]
-        _shape(task, {"type", "text"}, "input_text")
-        reasoning = _shape(data.get("reasoning", {}), {"effort", "summary", "context"})
-        if (data.keys() - _RESPONSE_FIELDS or data["model"] != request.model_route
-                or data.get("store") is not False or data.get("stream") is not True
-                or [(t["type"], t["name"]) for t in tools] != [
-                    ("function", t["function"]["name"]) for t in request.tools]
-                or instructions != request.instructions
-                or items[0].get("role") != "user" or task["text"] != request.task
-                or len(images) != len(request.attachments)
-                # an image the client could not read it replaces with a note: either is
-                # replaced by the assignment's own below
-                or any(i.get("type") not in ("input_image", "input_text") for i in images)
-                or data.get("tool_choice", "auto") not in _TOOL_CHOICES
-                or reasoning.get("effort") != self.effort
-                or not set(data.get("include", [])) <= {"reasoning.encrypted_content"}
-                or _shape(data.get("text", {}), {"verbosity"}).get("verbosity", "low") not in (
-                    "low", "medium", "high")
-                or type(data.get("parallel_tool_calls", False)) is not bool
-                or type(data.get("prompt_cache_key", "")) is not str
-                or any(type(v) is not str for v in data.get("client_metadata", {}).values())):
+        if (type(items) is not list or not items or data.keys() - _RESPONSE_FIELDS
+                or data["model"] != request.model_route
+                or data.get("store") is not False or data.get("stream") is not True):
             raise ValueError
-        offered = {t["function"]["name"] for t in request.tools}
-        for item in items[1:]:
-            self._reply_item(item, offered)
-        tools[:] = [{"type": "function", "strict": False, **t["function"]}
-                    for t in request.tools]
-        self._turned_away(items[1:])
+        sent, opening = {"model": request.model_route}, []
+        if data.get("tools"):
+            sent["tools"] = self._offered(data["tools"])
+        else:
+            if "tools" in data:
+                sent["tools"] = list(_listed(data["tools"], dict))
+            if _kind(items[0]) == "additional_tools":
+                listed, items = _shape(items[0], {"type", "tools", "id", "role"}), items[1:]
+                role = {"role": _choice(listed["role"], ("developer",))} if "role" in listed else {}
+                opening.append({"type": "additional_tools", **role,
+                                "tools": self._offered(listed["tools"])})
+            else:
+                self._offered([])
+        if "instructions" in data:
+            sent["instructions"] = _choice(data["instructions"], (request.instructions,))
+        elif isinstance(items[0], dict) and items[0].get("role") == "developer":
+            (part,), items = _opening(items[0], "developer"), items[1:]
+            opening.append({"type": "message", "role": "developer", "content": [
+                _part(part, "input_text", equal=request.instructions)]})
+        elif request.instructions:
+            raise ValueError
+        task, *given = _opening(items[0], "user")
+        # an image the client could not read it replaces with a note: either is replaced
+        # by the assignment's own
         images = [{"type": "input_image", "image_url": part["image_url"]["url"]}
                   for part in self.opening[1]["content"][1:]]
-        items[0]["content"] = [{"type": "input_text", "text": request.task}, *images]
-        size = len(json.dumps(data).encode()) - sum(len(i["image_url"]) for i in images)
+        if len(given) != len(images) or any(
+                _kind(i) not in ("input_image", "input_text") for i in given):
+            raise ValueError
+        opening.append({"type": "message", "role": "user", "content": [
+            _part(task, "input_text", equal=request.task), *images]})
+        offered = {t["function"]["name"] for t in request.tools}
+        replies = [self._reply(item, offered) for item in items[1:]]
+        sent |= {"input": opening + replies, "store": False, "stream": True}
+        if "reasoning" in data:
+            reasoning = _shape(data["reasoning"], {"effort", *_REASONING})
+            sent["reasoning"] = {key: _choice(value, _REASONING[key]) for key, value in
+                                 reasoning.items() if key != "effort"}
+            if "effort" in reasoning:
+                sent["reasoning"]["effort"] = _choice(reasoning["effort"], (self.effort,))
+        elif self.effort is not None:
+            raise ValueError
+        for key, value in data.items():
+            if key in _SETTINGS:
+                sent[key] = _SETTINGS[key](value)
+        self._turned_away(replies)
+        size = len(json.dumps(sent).encode()) - sum(len(i["image_url"]) for i in images)
         # The input only grows, so what was measured is kept and the bytes added are bounded.
         before, tokens = self._measured
         prompt = tokens + max(0, size - before) // BYTES_PER_TOKEN + 1
         if not tokens:
             prompt += IMAGE_TOKENS * len(images)
-        call = self.hold(prompt, DEFAULT_OUTPUT, trace=self._trace(items, tools))
+        call = self.hold(prompt, DEFAULT_OUTPUT,
+                         trace=self._trace(sent["input"], self._offered(None)))
         self._size = size
-        return call
+        return call, sent
 
-    def _reply_item(self, item: dict, offered: set[str]) -> None:
-        """Refuse an item after the opening unless it has a shape ``_REPLY_ITEMS`` lists,
-        with text where it has content. A call names a tool the role is given, or is one
-        the endpoint made."""
-        kind = item["type"]
-        _shape(item, _REPLY_ITEMS[kind] | {"type"})
-        if any(type(item[key]) is not str for key in _TEXT_KEYS if key in item):
+    def _offered(self, tools: list | None) -> list:
+        """The role's tools, built as the relay offers them, where ``tools`` names them alone
+        and in order, by themselves or under the namespace ``_NAMESPACE``; all of them for
+        ``None``."""
+        own = [{"type": "function", "strict": False, **t["function"]}
+               for t in self.request.tools]
+        if tools is None:
+            return own
+        tools = _listed(tools, dict)
+        wrapped = len(tools) == 1 and _kind(tools[0]) == "namespace"
+        if wrapped:
+            wrapper = _shape(tools[0], {*_NAMESPACE, "tools"})
+            if any(wrapper.get(key, value) != value for key, value in _NAMESPACE.items()):
+                raise ValueError
+            tools = _listed(wrapper["tools"], dict)
+        if [(_kind(t), t.get("name")) for t in tools] != [("function", t["name"]) for t in own]:
             raise ValueError
-        if kind == "reasoning":
-            for part in item.get("summary", []):
-                _shape(part, {"type", "text"}, "summary_text")
-            for part in item.get("content") or []:
-                _shape(part, {"type", "text"}, "reasoning_text")
-            if type(item.get("encrypted_content") or "") is not str:
-                raise ValueError
-        elif kind in ("function_call", "custom_tool_call"):
-            body = item["arguments" if kind == "function_call" else "input"]
-            if type(body) is not str or (item["name"] not in offered
-                                         and item["call_id"] not in self.made):
-                raise ValueError
-        elif kind.endswith("_output"):
-            output = item["output"]
-            if type(item["call_id"]) is not str or (type(output) is not str and not all(
-                    type(_shape(part, {"type", "text"}, "input_text")["text"]) is str
-                    for part in output)):
-                raise ValueError
-        else:
-            if item["role"] != "assistant":
-                raise ValueError
-            for part in item["content"]:
-                if _shape(part, {"type", "text", "refusal", "annotations"})["type"] not in (
-                        "output_text", "refusal") or part.get("annotations", []) != []:
-                    raise ValueError
-                if type(part.get("text", part.get("refusal"))) is not str:
-                    raise ValueError
+        return [dict(_NAMESPACE, tools=own)] if wrapped else own
+
+    def _reply(self, item, offered: set[str]) -> dict:
+        """An item after the opening, rebuilt, unless it has no shape ``_REPLY_ITEMS`` lists:
+        ValueError. A call names a tool the role is given, or is one the endpoint made."""
+        kind = _kind(item)
+        if kind not in _REPLY_ITEMS:
+            raise ValueError
+        built = _rebuilt(item, kind, _REPLY_ITEMS[kind])
+        if not _REQUIRED[kind] <= built.keys():
+            raise ValueError
+        if kind.endswith("_call") and (built["name"] not in offered
+                                       and built["call_id"] not in self.made):
+            raise ValueError
+        return built
 
     def _turned_away(self, items: list) -> None:
         """Note each new call of a tool the role is not given: its client answered it
@@ -478,6 +478,119 @@ def _shape(value, keys: set[str], kind: str | None = None) -> dict:
             kind is not None and value.get("type") != kind):
         raise ValueError
     return value
+
+
+def _kind(value) -> str | None:
+    """The type an object names, where it is an object naming one."""
+    kind = value.get("type") if isinstance(value, dict) else None
+    return kind if type(kind) is str else None
+
+
+def _text(value) -> str:
+    if type(value) is not str:
+        raise ValueError
+    return value
+
+
+def _choice(value, allowed: tuple):
+    """``value`` when it is one of ``allowed``, of its type exactly; else ValueError."""
+    if not any(type(value) is type(a) and value == a for a in allowed):
+        raise ValueError
+    return value
+
+
+def _listed(value, kind: type) -> list:
+    """``value`` when it is a list of ``kind`` alone; else ValueError. The list is read, not
+    forwarded."""
+    if type(value) is not list or any(type(v) is not kind for v in value):
+        raise ValueError
+    return value
+
+
+def _part(value, kind: str, key: str = "text", equal: str | None = None) -> dict:
+    """A new ``{"type": kind, key: text}`` from an object of that shape alone, whose text is
+    ``equal`` where given."""
+    text = _text(_shape(value, {"type", key}, kind)[key])
+    if equal is not None and text != equal:
+        raise ValueError
+    return {"type": kind, key: text}
+
+
+def _parts(kind: str, empty: bool = False) -> Callable[[object], list | None]:
+    """What builds a list of ``kind`` parts, and keeps ``None`` where ``empty``."""
+    def build(value):
+        if empty and value is None:
+            return None
+        return [_part(p, kind) for p in _listed(value, dict)]
+    return build
+
+
+def _none(value) -> list:
+    """A new empty list for an empty one: the annotations a reply may carry."""
+    if _listed(value, dict):
+        raise ValueError
+    return []
+
+
+def _said(value) -> list:
+    """The parts of the model's message: its text, or its refusal."""
+    return [_part(p, "refusal", "refusal") if _kind(p) == "refusal" else _rebuilt(
+        p, "output_text", {"text": _text, "annotations": _none}) for p in _listed(value, dict)]
+
+
+def _output(value) -> str | list:
+    return value if type(value) is str else _parts("input_text")(value)
+
+
+def _opening(item, role: str) -> list:
+    """The parts of an opening message from ``role``, read; its id is not kept."""
+    message = _shape(item, {"type", "role", "content", "id"}, "message")
+    if message["role"] != role or not _listed(message["content"], dict):
+        raise ValueError
+    return message["content"]
+
+
+def _rebuilt(value, kind: str, keys: dict[str, Callable]) -> dict:
+    """A new object of type ``kind`` with the keys of ``value``, each one ``keys`` lists and
+    each value built by its function from the client's; else ValueError."""
+    value = _shape(value, {*keys, "type"}, kind)
+    return {"type": kind} | {key: keys[key](v) for key, v in value.items() if key != "type"}
+
+
+#: what may follow the opening, by type: the model's own replies and the results of its
+#: calls, each key with what builds its value from the client's
+_REPLY_ITEMS = {
+    "reasoning": {"id": _text, "summary": _parts("summary_text"),
+                  "content": _parts("reasoning_text", empty=True),
+                  "encrypted_content": lambda v: None if v is None else _text(v),
+                  "status": _text},
+    "function_call": {"id": _text, "call_id": _text, "name": _text, "arguments": _text,
+                      "status": _text},
+    "custom_tool_call": {"id": _text, "call_id": _text, "name": _text, "input": _text,
+                         "status": _text},
+    "function_call_output": {"id": _text, "call_id": _text, "output": _output, "status": _text},
+    "custom_tool_call_output": {"id": _text, "call_id": _text, "output": _output,
+                                "status": _text},
+    "message": {"id": _text, "role": lambda v: _choice(v, ("assistant",)), "content": _said,
+                "phase": _text, "status": _text},
+}
+#: the keys each such item must carry
+_REQUIRED = {"reasoning": set(), "message": {"role", "content"},
+             "function_call": {"call_id", "name", "arguments"},
+             "custom_tool_call": {"call_id", "name", "input"},
+             "function_call_output": {"call_id", "output"},
+             "custom_tool_call_output": {"call_id", "output"}}
+#: the settings a Responses request may carry beside its input, with what builds each
+_SETTINGS = {
+    "tool_choice": lambda v: _choice(v, _TOOL_CHOICES),
+    "parallel_tool_calls": lambda v: _choice(v, (False, True)),
+    "include": lambda v: [_choice(i, _INCLUDE) for i in _listed(v, str)],
+    "prompt_cache_key": _text,
+    "text": lambda v: {key: _choice(value, _VERBOSITY)
+                       for key, value in _shape(v, {"verbosity"}).items()},
+    "client_metadata": lambda v: {_text(key): _text(value) for key, value in _shape(
+        v, set(v) if isinstance(v, dict) else set()).items()},
+}
 
 
 def advances(tool: str, kind: str, ok: bool) -> bool:
@@ -1161,7 +1274,8 @@ class _Handler(BaseHTTPRequestHandler):
             data = json.loads(body)
             if not isinstance(data, dict):
                 raise ValueError
-            call = meter.reserve_response(data) if responses else meter.reserve(data)
+            call, data = (meter.reserve_response(data) if responses
+                          else (meter.reserve(data), data))
         except (ValueError, KeyError, TypeError, IndexError, AttributeError):
             meter.failure = "ASSIGNMENT_SCOPE"
             self._refuse(403, "ASSIGNMENT_SCOPE", "Request outside the assignment")
