@@ -304,6 +304,18 @@ class AssignmentMeter:
                 self.final_text = answer if 200 <= status < 300 else None
 
 
+def advances(tool: str, kind: str, ok: bool) -> bool:
+    """Whether a call moved its study on: one that succeeded and is no look."""
+    return ok and kind == "call" and tool not in _LOOKS
+
+
+def repeated_refusals(events: list[tuple[int, object]]) -> Counter:
+    """The turns in which each code was refused, of the (turn, code) of the events since
+    the study last advanced; "" is no refusal. Calls made in parallel within a turn are
+    one refusal."""
+    return Counter(code for _, code in {(turn, code) for turn, code in events if code})
+
+
 @dataclass
 class Relay:
     """What the relay forwards to and holds: each endpoint's base URL and key by name, and
@@ -396,7 +408,7 @@ class Relay:
             key = (ledger, stat.st_size, stat.st_mtime_ns)
             if self._read[:1] != (key,):
                 self._read = (key, [
-                    (ev.tool, ev.ok and ev.kind == "call" and ev.tool not in _LOOKS,
+                    (ev.tool, advances(ev.tool, ev.kind, ev.ok),
                      ev.error.code if ev.error is not None and not ev.ok else "")
                     for ev in ProvenanceLedger(ledger).events()])
             return study, self._read[1]
@@ -436,9 +448,8 @@ class Relay:
                           and code == again and tool != after)
                 if echoed:
                     turns[n] = turns[n + 1]
-            refused = Counter(code for code, _ in {
-                (code, turns[n]) for n, (_, _, code) in enumerate(events)
-                if n >= since and code}).most_common(1)
+            refused = repeated_refusals([
+                (turns[n], events[n][2]) for n in range(since, len(events))]).most_common(1)
             if refused and refused[0][1] >= self.max_repeated_refusals:
                 code, count = refused[0]
                 return REPEATED_REFUSAL_CIRCUIT_OPEN, (

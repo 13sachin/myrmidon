@@ -1018,6 +1018,8 @@ class AgentLoop:
                                    "collected; each request offers its phase's tools"
                                    if owners else f"unknown tool '{name}': call one of the "
                                    "tools you were given")
+                        if self._channel:
+                            self._channel.unavailable(name, args)
                         rejection = {"ok": False, "summary": summary}
                         if self._channel and name in PERSON_ACTIONS:
                             rejection.update(summary=PERSON_ONLY, who="researcher")

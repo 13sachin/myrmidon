@@ -30,6 +30,9 @@ def _tools(connection: socket.socket, meter: AssignmentMeter) -> None:
             if meter.closed or meter.cancel.is_set():
                 break
             call = json.loads(line)
+            if not call.get("offered", True):  # turned away by the client: no reply is read
+                request.channel.unavailable(call["name"], call["arguments"])
+                continue
             result = request.channel.call(call["name"], call["arguments"])
             connection.sendall(result.model_dump_json().encode() + b"\n")
 

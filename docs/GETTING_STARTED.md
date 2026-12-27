@@ -262,6 +262,11 @@ lead's, `--max-turns` its model calls, `--critic-model`, `--critic-endpoint`, `-
 An unknown role, harness, endpoint or skill stops the command before any model call and
 lists the names it could be.
 
+`myrmidon status --study STUDY` lists the agent of each role with its sessions and
+tokens, and the gaps: calls of a tool that does not exist or that the role is not
+given, refused calls, and calls that kept failing for one reason. `--json` gives
+both as [`agents` and `gaps`](FORMATS.md#workflow-journal).
+
 ### Conduct a workflow with Pi
 
 A role runs in Pi with `harness = "pi"` in its settings, and every role with

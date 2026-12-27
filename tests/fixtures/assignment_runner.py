@@ -77,6 +77,8 @@ while True:
                          + "\n").encode())
             result = tools.readline().decode()
         else:
+            tools.write((json.dumps({"name": fn["name"], "arguments": json.loads(fn["arguments"]),
+                                     "offered": False}) + "\n").encode())
             result = json.dumps({"ok": False})
         messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
     offered = catalogue

@@ -443,7 +443,7 @@ allowance records keep their meanings. Older transcripts resume in place.
 | Additional event | When written | Contents |
 | --- | --- | --- |
 | `role_assignment` | Before the role runs | Unique `assignment_id`, role, phase, checkpoint, round, model route, limits, billed allowance, job, watch event, recovery submission, stage, attachment digests, review digest, mandate digest, disposable `runtime_dir` and the ledger position for a review |
-| `assignment_tool` | On every scoped refusal and on successful calls for runners with recorded client information | `assignment_id`, tool `name`, `ok`, `provenance_id` when present, `result_sha256` over the serialized observation before the line ending and, on refusal, `refusal` |
+| `assignment_tool` | On every scoped refusal and on successful calls for runners with recorded client information | `assignment_id`, tool `name`, `ok`, `provenance_id` when present, `result_sha256` over the serialized observation before the line ending and, on refusal, `refusal` and any `gap` |
 | `relay_reservation` | Before forwarding an inference | `assignment_id`, one-based `call` and reserved `usage` |
 | `relay_settlement` | When that attempt ends | Same identifiers, HTTP `status` (0 if unavailable), `measured`, reported `cached_tokens` (null if unknown) and charged `usage` |
 | `role_result` | After reconciling usage and before changing phase | Matching `assignment_id`, role, provenance references and a `result` with outcome, reason, final text, usage, transcript reference and any error or wait details |
@@ -454,6 +454,22 @@ The optional `assignment_tool.refusal` object records the error's `code`, `messa
 (including missing fields) and messages without input previews. When no field
 path is available, `argument_names` lists the supplied top-level keys. A call
 rejected before the ledger has no provenance ID.
+
+The optional `assignment_tool.gap` marks a call that left the role without what it
+asked for. Its `kind` is `unknown_tool`, `out_of_role` (a tool the role is not
+given in this phase), `refused`, or `repeated` (a call that failed again with the
+same error code). `count` is the number of model turns in which that tool failed
+with that code since the study last advanced, and `since` the assignment's calls up
+to that advance. A gap stops nothing. The arguments as sent are in the ledger event
+`provenance_id` names. A validation failure has no such event, nor has a call that
+the harness turned away because it was not given the tool.
+
+`myrmidon status` reads this journal. In `--json`, `agents` has one row per role:
+an `id` it keeps through every session and resume, `model`, `harness`,
+`sessions` (one per assignment), `prompt_tokens` and `completion_tokens` as the
+provider counted them, and `held_tokens` reserved for calls whose count never came.
+`gaps` has one row per role, tool and code: `role`, `attempted` (the tool), `kind`,
+`code`, `reason`, `arguments` (names only), `count` and `event`.
 
 For each offered tool, the first invalid call or explicit schema lookup in an
 assignment returns the full `tool_schema`. Later invalid calls keep their own

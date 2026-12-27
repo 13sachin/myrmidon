@@ -1292,7 +1292,7 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
     budgets = iter([1 if answer in ("spends", "idles") else 0 for answer in answers])
     budget = WorkflowRunner._episode_budget
     monkeypatch.setattr(WorkflowRunner, "_episode_budget",
-                        lambda self: next(budgets, 0) or budget(self))
+                        lambda self, role: next(budgets, 0) or budget(self, role))
 
     from tests.conftest import script_writer
 

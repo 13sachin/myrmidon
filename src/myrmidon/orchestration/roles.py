@@ -35,6 +35,8 @@ class ScopedTools(Protocol):
 
     def call(self, name: str, arguments: dict) -> Observation: ...
 
+    def unavailable(self, name: str, arguments: dict) -> None: ...
+
 
 @dataclass(frozen=True)
 class Limits:
@@ -185,6 +187,8 @@ class Journal:
         out = []
         with self.path.open() as fh:
             for line in fh:
+                if not line.endswith("\n"):  # still being written
+                    break
                 line = line.strip()
                 if line:
                     out.append(json.loads(line))

@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, ValidationError
 
+from myrmidon.config import DEFAULT_HARNESS
 from myrmidon.core import mandate as mandates
 from myrmidon.core.observation import JobState
 from myrmidon.core.simulation import CriteriaSet, read_protocol
@@ -87,6 +88,8 @@ Checkpoint = Literal["pre_spend", "post_analysis"]
 
 #: revisions a critic may ask of the lead at one checkpoint
 MAX_REVISIONS = 1
+#: the most of a refusal's reason a gap states
+GAP_REASON_CHARS = 400
 #: the model calls one session of the lead and one review may make unless the role's
 #: settings state them
 LEAD_MODEL_CALLS, CRITIC_MODEL_CALLS = 40, 6
@@ -729,6 +732,75 @@ def _journal(ws) -> Journal:
 def read_role_results(ws) -> list[RoleResult]:
     """Settled assignments in study order, including earlier runs."""
     return [RoleResult(**e["result"]) for e in _journal(ws).events() if e["kind"] == "role_result"]
+
+
+def _workflow_events(ws) -> list[dict]:
+    """The study's workflow journal, read without making its directory."""
+    path = ws.state_dir / "transcripts" / "lead.jsonl"
+    return _journal(ws).events() if path.is_file() else []
+
+
+def study_agents(ws) -> list[dict]:
+    """The agent that fills each role of the study, read from its workflow journal: an id
+    that stays the role's through every session and resume, the sessions (one per
+    assignment) and the tokens they used as their provider counted them. ``held_tokens``
+    are those reserved for calls no count came back for, which the study's ceiling bears."""
+    events = _workflow_events(ws)
+    settled, held, agents, sessions = {}, {}, {}, {}
+    for event in events:
+        if event["kind"] in ("relay_reservation", "relay_settlement"):
+            key, call = event["assignment_id"], event["call"]
+            measured = event.get("measured", False)
+            settled.setdefault(key, {})[call] = event["usage"] if measured else {}
+            held.setdefault(key, {})[call] = {} if measured else event["usage"]
+        elif event["kind"] == "role_assignment":
+            key, role = event["assignment_id"], event["role"]
+            row = {"id": key, "phase": event["phase"], "model": event["model_route"],
+                   "harness": event.get("runner", {}).get("name", DEFAULT_HARNESS),
+                   "started": event["ts"], "ended": None}
+            # the first session's id names the agent: the journal only grows
+            agent = agents.setdefault(role, {
+                "id": f"{role}-{key.removeprefix('operator-')[:8]}", "role": role,
+                "sessions": []})
+            agent["sessions"].append(row)
+            sessions[key] = row
+        elif event["kind"] == "role_result" and event["assignment_id"] in sessions:
+            key, result = event["assignment_id"], event["result"]
+            sessions[key]["ended"] = result["reason"] or result["outcome"]
+            if key not in settled:  # a runner whose calls no relay metered
+                settled[key] = {0: result["usage"]}
+                held[key] = {0: {"prompt_tokens": event.get("reserved_tokens", 0)}}
+    counts = ("prompt_tokens", "completion_tokens")
+    for agent in agents.values():
+        for row in agent["sessions"]:
+            used, kept = (table.get(row["id"], {}).values() for table in (settled, held))
+            row |= {key: sum(u.get(key, 0) for u in used) for key in counts}
+            row["held_tokens"] = sum(u.get(key, 0) for u in kept for key in counts)
+        latest = agent["sessions"][-1]
+        agent |= {"model": latest["model"], "harness": latest["harness"], **{
+            key: sum(row[key] for row in agent["sessions"]) for key in (*counts, "held_tokens")}}
+    return list(agents.values())
+
+
+def study_gaps(ws) -> list[dict]:
+    """What the study's agents asked for and could not have, one row per role, tool and
+    code: the reason last given, the names of the arguments, the turns it happened in and
+    the last ledger event, which holds the call as made, where one was written."""
+    roles_of, rows, turns = {}, {}, {}
+    for event in _workflow_events(ws):
+        if event["kind"] == "role_assignment":
+            roles_of[event["assignment_id"]] = event["role"]
+        if event["kind"] != "assignment_tool" or "gap" not in event:
+            continue
+        gap, refusal = event["gap"], event["refusal"]
+        key = (roles_of.get(event["assignment_id"], ""), event["name"], refusal["code"])
+        # the count grows until the study advances, then starts again
+        turns.setdefault(key, {})[event["assignment_id"], gap["since"]] = gap["count"]
+        rows[key] = {"role": key[0], "attempted": key[1], "kind": gap["kind"], "code": key[2],
+                     "reason": refusal["message"][:GAP_REASON_CHARS],
+                     "arguments": refusal["argument_names"],
+                     "count": sum(turns[key].values()), "event": event["provenance_id"]}
+    return list(rows.values())
 
 
 def conduct(ctx: ToolContext, question: str, *, runner: Runner, resume: bool = False,

@@ -402,7 +402,9 @@ def status_cmd(
                                  "study's jobs not yet collected before reading"),
 ) -> None:
     """The study board: what ran, what was measured, what remains open and who acts next,
-    then the stages, the evidence, the report's standing and the spend.
+    then the stages, the evidence, the report's standing and the spend; of a workflow, each
+    role's agent with its sessions and tokens, and the gaps: what an agent asked for and
+    could not have.
 
     Read from the study's own records with no model; jobs as last recorded unless
     --refresh asks the backend, for this study's jobs only. Ctrl-C never stops a cluster
@@ -411,6 +413,7 @@ def status_cmd(
 
     from myrmidon.cli._app import studies_root_path
     from myrmidon.errors import ConfigError
+    from myrmidon.orchestration.conductor import study_agents, study_gaps
     from myrmidon.orchestration.lab import render_board, study_board
 
     try:
@@ -424,7 +427,25 @@ def status_cmd(
         for line in pending_lines(ctx):
             typer.echo(f"refreshed: {line}", err=as_json)
     board = study_board(ctx, studies_root_path(ctx.config))
+    agents, gaps = study_agents(ctx.workspace), study_gaps(ctx.workspace)
     if as_json:
-        typer.echo(json.dumps(board.model_dump(mode="json"), ensure_ascii=False, indent=2))
+        typer.echo(json.dumps({**board.model_dump(mode="json"), "agents": agents, "gaps": gaps},
+                              ensure_ascii=False, indent=2))
     else:
-        typer.echo(render_board(board))
+        typer.echo("\n".join([render_board(board), *_agent_lines(agents, gaps)]))
+
+
+def _agent_lines(agents: list[dict], gaps: list[dict]) -> list[str]:
+    lines = ["", "AGENTS"] if agents else []
+    for a in agents:
+        held = f" · {a['held_tokens']:,} held" if a["held_tokens"] else ""
+        lines.append(f"  {a['id']:<18} {a['model']} in {a['harness']} · {len(a['sessions'])} "
+                     f"session(s) · {a['prompt_tokens']:,} tokens in, "
+                     f"{a['completion_tokens']:,} out{held}")
+    if gaps:
+        lines += ["", "GAPS (asked for and not had)"]
+    for g in gaps:
+        lines.append(f"  {g['role']} · {g['attempted']}({', '.join(g['arguments'])}) · "
+                     f"{g['kind'].replace('_', ' ')} ×{g['count']}: {' '.join(g['reason'].split())}"
+                     + (f"  [{g['event']}]" if g["event"] else ""))
+    return lines

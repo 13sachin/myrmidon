@@ -1193,7 +1193,8 @@ def list_attention(ctx, request: LabRequest) -> Observation:
 
 @recorded("study_status", navigation=True, needs_workspace=False)
 def show_study(ctx, request: StudyStatusRequest) -> Observation:
-    """One study's board (``study_board``), as ``myrmidon status --json`` shows it: the
+    """One study's board (``study_board``), as ``myrmidon status --json`` shows it before the
+    agents and gaps of its workflow, which are the researcher's to read: the
     study named, opened for this read alone, else the active one; a read, kept off the
     ledger, that moves no pointer."""
 

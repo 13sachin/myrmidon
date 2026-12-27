@@ -27,7 +27,10 @@ def test_tools_match_cli_json_for_the_same_lab(lab, ctx):  # noqa: F811
     ctx.workspace = Workspace.open(studies["approval"].root)
     running = str(studies["running"].root)
     obs = REGISTRY.call("study_status", ctx, {"path": running})
-    assert obs.ok and obs.console == json.loads(_run("status", "--json", "--study", running)[1])
+    shown = json.loads(_run("status", "--json", "--study", running)[1])
+    # the agents and gaps of a workflow are shown to the researcher alone
+    assert (shown.pop("agents"), shown.pop("gaps")) == ([], [])
+    assert obs.ok and obs.console == shown
     assert obs.console["path"] == "running"
     assert ctx.workspace.root == studies["approval"].root and pointer.read_bytes() == written
 

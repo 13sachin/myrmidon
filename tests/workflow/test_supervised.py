@@ -19,7 +19,14 @@ from tests.workflow import test_conductor as recorded
 from myrmidon.cli.agent import _workflow_counts
 from myrmidon.core.workspace import Workspace
 from myrmidon.execution.simulated import SimulatedBackend
-from myrmidon.orchestration.conductor import Conductor, assignment, conduct, read_role_results
+from myrmidon.orchestration.conductor import (
+    Conductor,
+    assignment,
+    conduct,
+    read_role_results,
+    study_agents,
+    study_gaps,
+)
 from myrmidon.orchestration.roles import CANCEL_SECONDS, Journal, RoleResult
 from myrmidon.server.supervisor import SupervisedRunner
 
@@ -143,6 +150,28 @@ def test_assignment_refusals_preserve_diagnostics_without_inputs(ws_ctx, role_ca
     assert marker not in json.dumps(events)
     refusal, = list(ws_ctx.workspace.ledger.events())[len(before):]
     assert refusal.event_id == events[2]["provenance_id"]
+
+
+def test_gaps_state_what_a_role_could_not_have(ws_ctx, role_calls):
+    marker = "touch private; submit"
+    calls = [("shell", {"command": marker}), ("stage_run", {"stage": "run"}),
+             ("skill_lookup", {"skill": "classical-md"}), ("file_read", {"path": "absent"})]
+    before = len(list(ws_ctx.workspace.ledger.events()))
+    _, events = role_calls(calls)
+    assert [(e["name"], e.get("gap", {}).get("kind")) for e in events if not e["ok"]] == [
+        ("shell", "unknown_tool"), ("stage_run", "out_of_role"), ("file_read", None)]
+    shell, stage = study_gaps(ws_ctx.workspace)
+    assert (shell["role"], shell["attempted"], shell["arguments"], shell["count"]) == (
+        "lead", "shell", ["command"], 1)
+    assert shell["reason"] and marker not in json.dumps([shell, stage])
+    kept = [e.params for e in list(ws_ctx.workspace.ledger.events())[before:] if e.tool == "shell"]
+    assert kept == ([{"command": marker}] if shell["event"] else [])
+    agent, = study_agents(ws_ctx.workspace)
+    first = agent["id"]
+    role_calls(calls[:1])
+    agent, = study_agents(ws_ctx.workspace)
+    assert (agent["id"], len(agent["sessions"])) == (first, 2)
+    assert study_gaps(ws_ctx.workspace)[0]["count"] == 2
 
 
 def test_schema_delivery_is_per_tool_and_assignment(role_calls):
@@ -755,7 +784,8 @@ def test_pi_workflow_matches_recorded_study(study, model, monkeypatch, tmp_path)
         charges = [e for e in trace if e["kind"] == "relay_settlement"]
         assert len(holds) == len(charges) == len(calls) + 1 == result["usage"]["model_calls"]
         assert all(charge["measured"] for charge in charges)
-        dispatched = [e for e in trace if e["kind"] == "assignment_tool"]
+        dispatched = [e for e in trace if e["kind"] == "assignment_tool"
+                      and (e["ok"] or e["provenance_id"])]
         assert [(e["name"], e["ok"]) for e in dispatched] == [
             (name, name not in recorded.DENIED) for name, _ in calls if name in row["tools"]]
         assert result["usage"]["prompt_tokens"] == len(charges) * 100

@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ValidationError
 
 from myrmidon.core.observation import Observation, ToolError
+from myrmidon.core.observation import refused as denied
 from myrmidon.core.study_spec import workflow
 from myrmidon.core.tool import REGISTRY, ToolContext, lenient
 from myrmidon.core.validation import Precondition
@@ -19,6 +20,7 @@ from myrmidon.execution.jobs import WATCH_CANCEL_EVENT
 from myrmidon.orchestration import continuation, roles
 from myrmidon.orchestration.roles import RoleRequest
 from myrmidon.orchestration.spec import pinned_spec
+from myrmidon.server.relay import advances, repeated_refusals
 from myrmidon.tools import register_all
 from myrmidon.tools.profiles import (
     LEAD_PHASE,
@@ -31,6 +33,7 @@ from myrmidon.tools.profiles import (
 
 PERSON_ACTIONS = frozenset({"approve", "mandate_approve", "allowance", "allowance_approve",
                             "answer", "inbox_answer"})
+OFFERED_ONLY = "Use a tool offered for your role on the assigned study."
 PERSON_ONLY = "Only the researcher can perform this action."
 SCHEMA_REMINDER = ('To see the schema already delivered in this assignment, call '
                    'catalog_lookup with kind="schema" and the tool name as query.')
@@ -167,6 +170,45 @@ def _outside_study(ws, value) -> bool:
         return False
 
 
+class _Gaps:
+    """What an assignment asked for and could not have: a refused call, one of a tool the
+    role is not given or that does not exist, and a call that fails again for the reason it
+    failed before. Failures are counted as the relay's refusal circuit counts them: once
+    per turn, since the study last advanced. A gap is a record, and stops nothing."""
+
+    def __init__(self, request: RoleRequest, offered):
+        self.request, self.offered = request, offered
+        self.since = 0  # the calls of the assignment up to its last advance
+        self.calls = 0
+        self.failures: list[tuple[int, tuple[str, str]]] = []
+
+    def _turn(self) -> int:
+        """The model call that asked; without a metered one, each tool call is its own."""
+        return sum(e["kind"] == "relay_reservation"
+                   and e["assignment_id"] == self.request.assignment_id
+                   for e in self.request.journal.events()) or -self.calls
+
+    def read(self, name: str, result: Observation) -> dict | None:
+        """The gap this call leaves, if any."""
+        self.calls += 1
+        if advances(name, result.kind, result.ok):
+            self.since, self.failures = self.calls, []
+        code = result.error.code if result.error and not result.ok else ""
+        if not code or code == "ASSIGNMENT_REVOKED":
+            return None
+        key = (name, code)
+        self.failures.append((self._turn(), key))
+        count = repeated_refusals(self.failures)[key]
+        if result.failure == "gate_refused":
+            kind = ("refused" if name in self.offered or name in PERSON_ACTIONS else
+                    "out_of_role" if REGISTRY.params_model(name) else "unknown_tool")
+        elif count > 1:
+            kind = "repeated"
+        else:
+            return None
+        return {"kind": kind, "count": count, "since": self.since}
+
+
 @contextmanager
 def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     """Stop admitting calls on exit and wait for an admitted call to finish."""
@@ -187,6 +229,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     offered = {s["function"]["name"]: s["function"] for s in tools
                if s["function"]["name"] not in refused}
 
+    gaps = _Gaps(request, offered)
     dispatch = RLock()
     revoked = Event()
     provenance: list[str] = []
@@ -203,6 +246,19 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
 
         def call(self, name: str, arguments: dict):
             result = REGISTRY.call(name, session, arguments)
+            self._note(name, arguments, result)
+            return result
+
+        def unavailable(self, name: str, arguments: dict) -> None:
+            """Note a call its client turned away itself, of a tool it was not given."""
+            if name not in offered:
+                finding = Precondition(id="PERSON_ONLY" if name in PERSON_ACTIONS else
+                                       "ASSIGNMENT_SCOPE", message=absent(name),
+                                       suggestion=OFFERED_ONLY)
+                self._note(name, arguments, denied([finding], failure="gate_refused"))
+
+        def _note(self, name: str, arguments: dict, result: Observation) -> None:
+            gap = gaps.read(name, result) if request.journal else None
             if request.journal and (not result.ok or request.runner_info):
                 recorded = result.model_copy(update=result.recorded_fields)
                 details = {}
@@ -211,17 +267,24 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
                     names = error.argument_names or (
                         sorted(arguments) if isinstance(arguments, dict) else [])
                     details["refusal"] = {**error.model_dump(), "argument_names": names}
+                if gap:
+                    details["gap"] = gap
                 data = recorded.model_dump_json().encode()
                 request.journal.emit("assignment_tool", assignment_id=request.assignment_id,
                                      name=name, ok=result.ok, provenance_id=result.provenance_id,
                                      result_sha256=hashlib.sha256(data).hexdigest(), **details)
-            return result
+
+    def absent(name):
+        if name in PERSON_ACTIONS:
+            return PERSON_ONLY
+        return (f"{name} is unavailable for this assignment." if REGISTRY.params_model(name)
+                else f"There is no tool named {name}.")
 
     def refuse(name, args, reason, code="ASSIGNMENT_SCOPE", *, shown=None, **details):
         suggestion = {
             "ASSIGNMENT_REVOKED": "Wait for a new assignment.",
             "PERSON_ONLY": "Ask the researcher to make this decision.",
-        }.get(code, "Use a tool offered for your role on the assigned study.")
+        }.get(code, OFFERED_ONLY)
         finding = Precondition(id=code, message=reason, suggestion=suggestion,
                                details={**request.binding, **details})
         return REGISTRY.refuse(name, session, args if isinstance(args, dict) else {}, finding,
@@ -259,7 +322,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
         if name in PERSON_ACTIONS:
             return refuse(name, args, PERSON_ONLY, "PERSON_ONLY", who="researcher")
         if name not in offered or acted:
-            return refuse(name, args, f"{name} is unavailable for this assignment.")
+            return refuse(name, args, absent(name))
         if not isinstance(args, dict):
             return refuse(name, {}, "Tool arguments must be an object.")
         if name in {"study_open", "study_status"} and args.get("path"):

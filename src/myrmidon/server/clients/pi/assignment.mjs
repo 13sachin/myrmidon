@@ -108,6 +108,13 @@ async function inference({model, messages, tools: declarations}) {
         if (call.function.name.startsWith(prefix)) throw Error("catalogue");
         if (offered.some(t => t.function.name === call.function.name))
             call.function.name = prefix + call.function.name;
+        else if (!names.includes(call.function.name)) {
+            // Pi answers this one itself. Tell the host what was asked for.
+            let args = {};
+            try { args = JSON.parse(call.function.arguments); } catch { /* unreadable */ }
+            tools.write(JSON.stringify({name: call.function.name, arguments: args,
+                                        offered: false}) + "\n");
+        }
     }
     const chunk = {choices: [{index: 0, delta: message, finish_reason}], usage: reply.usage};
     return {status: 200, type: "text/event-stream",

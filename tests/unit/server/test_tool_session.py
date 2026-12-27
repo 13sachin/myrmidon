@@ -13,7 +13,8 @@ from jsonschema import Draft202012Validator
 from myrmidon.config import RoleSettings
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
-from myrmidon.orchestration.conductor import assignment
+from myrmidon.orchestration.conductor import assignment, study_gaps
+from myrmidon.orchestration.roles import Journal
 from myrmidon.server.tool_session import _catalogue, _parameters, tool_session
 from myrmidon.tools.profiles import ALL, profiles, tool_schemas
 
@@ -116,6 +117,33 @@ def test_a_role_reads_only_the_skills_its_settings_list(ws_ctx):
     assert (withheld.error.code, withheld.failure) == ("SKILL_OUTSIDE_ROLE", "gate_refused")
     assert lookup("critic", topic="study-review").ok
     assert lookup("lead", skill="trajectory-analysis").ok
+
+
+def test_a_failure_repeated_until_the_study_advances_is_a_gap(ws_ctx):
+    journal = Journal(ws_ctx.workspace.state_dir / "transcripts/lead.jsonl")
+    work = replace(task(ws_ctx, "lead"), journal=journal)
+    turn = iter(range(1, 10))
+
+    def asked(*calls):
+        """The calls of one model turn."""
+        journal.emit("relay_reservation", assignment_id=work.assignment_id, call=next(turn),
+                     usage={})
+        for name, args in calls:
+            request.channel.call(name, args)
+
+    absent, invalid = ("file_read", {"path": "absent"}), ("decision_record", {})
+    with tool_session(ws_ctx, work, Event()) as request:
+        asked(absent, absent)  # one turn, one failure
+        asked(absent, invalid)
+        asked(("study_open", {}), absent)  # a look advances nothing
+        asked(("decision_record", CHOICE))
+        asked(absent)
+        asked(absent)
+    assert [(e["name"], e["gap"]["kind"], e["gap"]["count"]) for e in journal.events()
+            if e.get("gap")] == [("file_read", "repeated", n) for n in (2, 3, 2)]
+    journal.emit("role_assignment", assignment_id=work.assignment_id, role="lead")
+    gap, = study_gaps(ws_ctx.workspace)
+    assert gap["count"] == 5
 
 
 @pytest.mark.parametrize("name", ["job_status", "job_cancel", "stage_inspect"])
