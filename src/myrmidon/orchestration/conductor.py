@@ -963,9 +963,8 @@ class Conductor:
         # the model calls of one lead session: the caller's, else the role's settings'
         self.max_turns = (self._role_limit("lead", "model_calls", LEAD_MODEL_CALLS)
                           if max_turns is None else max_turns)
-        # one diagnosis, whatever the sessions it takes: the settings can only lower it
-        self.operator_turns = min(OPERATOR_TURN_LIMIT, self._role_limit(
-            "operator", "model_calls", OPERATOR_TURN_LIMIT))
+        # one diagnosis, whatever the sessions it takes
+        self.operator_turns = self._role_limit("operator", "model_calls", OPERATOR_TURN_LIMIT)
         self.images = images
         self.spec = spec
         self.start_lead = start_lead
@@ -1255,9 +1254,10 @@ class Conductor:
         return max(0, limit - used), reason + (f", then `{command}`" if command else "")
 
     def _role_limit(self, role: Role, name: str, default: int) -> int:
-        """A limit of one session as the role's settings state it, else ``default``."""
+        """A limit of one session as the role's settings state it, else ``default``. The
+        settings can only lower it: a project's file never raises what the machine allows."""
         held = self.ctx.config.roles.get(role)
-        return (held and getattr(held.limits, name)) or default
+        return min(default, (held and getattr(held.limits, name)) or default)
 
     def _episode_budget(self, role: Role) -> int:
         """The tokens one episode of a role may take, each counted once: its settings'

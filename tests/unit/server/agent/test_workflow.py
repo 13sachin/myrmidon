@@ -391,24 +391,32 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
     assert ws_ctx.config.tool_profile == "study"
 
 
-@pytest.mark.parametrize("max_turns,calls", [(None, 7), (3, 3)])
-def test_each_role_is_held_to_its_own_settings(ws_ctx, tmp_path, monkeypatch, max_turns, calls):
+# the lead's model calls, the critic's tokens and the operator's turns the settings ask for,
+# the caller's own lead turns; the limits each role is held to: the settings only lower them
+@pytest.mark.parametrize("asked,max_turns,held_to", [
+    ((7, 300_000, 5), None, (7, 300_000, 5)),
+    ((7, 300_000, 5), 3, (3, 300_000, 5)),
+    ((70, 4_000_000, 50), None, (40, 400_000, 20))])
+def test_each_role_is_held_to_its_own_settings(ws_ctx, tmp_path, monkeypatch, asked, max_turns,
+                                               held_to):
     _drafted(ws_ctx, monkeypatch)
+    lead_calls, critic_tokens, operator_turns = asked
     ws_ctx.config.roles = {
-        "lead": RoleSettings(limits={"model_calls": 7}, skills=["trajectory-analysis"]),
-        "critic": RoleSettings(limits={"model_calls": 2, "session_tokens": 300_000}),
-        "operator": RoleSettings(limits={"model_calls": 5})}
+        "lead": RoleSettings(limits={"model_calls": lead_calls}, skills=["trajectory-analysis"]),
+        "critic": RoleSettings(limits={"model_calls": 2, "session_tokens": critic_tokens}),
+        "operator": RoleSettings(limits={"model_calls": operator_turns})}
+    ws_ctx.config.session.max_episode_tokens = 400_000
     eps = tmp_path / "eps"
     runner = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, max_turns=max_turns, images=True,
         lead_completion_fn=scripted(did()),
         critic_completion_fn=scripted(says("approve"), says("approve")))
     assert runner.run(QUESTION).status == "completed"
-    assert runner.operator_turns == 5
+    calls, tokens, turns = held_to
+    assert runner.operator_turns == turns
     held = [(e["role"], e["limits"]["model_calls"], e["limits"]["session_tokens"])
             for e in _events(eps, LEAD_EPISODE) if e["kind"] == "role_assignment"]
-    everyone = ws_ctx.config.session.max_episode_tokens
-    assert held == [("lead", calls, everyone), ("critic", 2, 300_000), ("critic", 2, 300_000)]
+    assert held == [("lead", calls, 400_000), ("critic", 2, tokens), ("critic", 2, tokens)]
     opening, = model_calls(_events(eps, LEAD_EPISODE))[0]["tools"]
     assert opening["function"]["parameters"]["properties"]["skill"]["enum"] == [
         "trajectory-analysis"]
