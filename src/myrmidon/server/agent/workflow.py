@@ -1,12 +1,16 @@
-"""Wire the workflow and standalone review to native conversations and transcripts."""
+"""The agents of a workflow, each a model in a harness, and the standalone review."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
+from typing import Protocol, get_args
 
+from myrmidon.config import DEFAULT_HARNESS, RoleSettings
 from myrmidon.core.tool import ToolContext
+from myrmidon.errors import ConfigError
 from myrmidon.orchestration.conductor import (
     Checkpoint,
     Conductor,
@@ -22,12 +26,13 @@ from myrmidon.orchestration.conductor import (
     tokens_used as tokens_used,
 )
 from myrmidon.orchestration.report import review_snapshot
-from myrmidon.orchestration.roles import RoleRequest
+from myrmidon.orchestration.roles import Role, RoleRequest, Runner
 from myrmidon.server.agent.loop import Episode, NativeRunner
 from myrmidon.server.agent.session import RoleModel, build_loop, image_capable
 from myrmidon.server.agent.transcript import Transcript, restored_history, tool_activity
 
 LEAD_EPISODE = "lead"
+ROLES = get_args(Role)
 
 
 def _saved_history(transcript: Transcript) -> list[dict]:
@@ -63,101 +68,159 @@ class NativeWorkflowResult(WorkflowResult):
     operator_episodes: list[Episode]
 
 
+class RoleAgent(Protocol):
+    """How one role of a workflow is run by a harness. Built once per workflow, before any
+    model call, from the workflow and the role's name; raises ``ConfigError`` where the
+    harness cannot run the role's route."""
+
+    #: this run's conversations where the harness holds them in this process, else empty:
+    #: the study's journal alone records what the role did and used
+    episodes: list[Episode]
+    in_process: bool
+
+    def start(self, instructions: str, *, fresh: bool) -> None:
+        """Begin the lead's conversation, or carry on the recorded one."""
+
+    def bind(self, request: RoleRequest) -> tuple[Runner, RoleRequest]:
+        """The runner of one assignment and the request with the harness's route in it."""
+
+
+class NativeAgent:
+    """A role in this process: the lead keeps its conversation between the assignments of a
+    phase, every review and diagnosis has a new one."""
+
+    in_process = True
+
+    def __init__(self, workflow: WorkflowRunner, role: Role):
+        self.workflow, self.role = workflow, role
+        self.route: RoleModel = getattr(workflow, role)
+        self.episodes: list[Episode] = []
+        self.runner: NativeRunner | None = None
+
+    def _runner(self, **settings) -> NativeRunner:
+        return NativeRunner(build_loop(
+            self.workflow.ctx, self.route.model, endpoint=self.route.endpoint,
+            completion_fn=self.workflow.completion_fns[self.role],
+            transcript_dir=self.workflow.transcript_dir, **settings), self.episodes)
+
+    def start(self, instructions: str, *, fresh: bool) -> None:
+        journal, history = self.workflow.journal, None
+        if not fresh:
+            self.runner = self._runner(max_turns=self.workflow.max_turns)
+            history = _saved_history(journal) if journal.path.exists() else None
+        self.runner.start(journal, instructions, history=history, fresh=fresh)
+
+    def bind(self, request: RoleRequest) -> tuple[Runner, RoleRequest]:
+        directory = self.workflow.transcript_dir
+        if self.role == "lead":
+            runner = self.runner
+        elif self.role == "critic":
+            runner = self._runner(tool_profile="critic", images=self.workflow.images,
+                                  max_turns=request.limits.model_calls)
+            runner.start(Transcript(directory), request.instructions)
+        else:
+            runner = self._runner(
+                tool_profile="operator", token_budget=request.limits.session_tokens,
+                spend_limit=request.limits.study_tokens, max_turns=request.limits.model_calls,
+                assigned_stage=request.assigned_stage,
+                assigned_submission=request.assigned_recovery,
+                mandate_digest=request.mandate_digest)
+            runner.start(Transcript(directory, episode_id=request.assignment_id),
+                         request.instructions)
+        bound = replace(request, transcript_ref=str(runner.loop.transcript.path))
+        return runner, runner.prepare(bound)
+
+
+class PiAgent:
+    """A role in a new confined Pi process per assignment. Only the study journal survives."""
+
+    in_process = False
+
+    def __init__(self, workflow: WorkflowRunner, role: Role):
+        from myrmidon.server.clients.pi.runner import Pi
+        from myrmidon.server.endpoints import DIRECT_PROVIDER, get_endpoint, served_model_id
+
+        route: RoleModel = getattr(workflow, role)
+        if not route.endpoint or route.endpoint == DIRECT_PROVIDER:
+            raise ConfigError(f"Pi requires a named endpoint for the {role}.")
+        pi = Pi(workflow.ctx.config.session.pi_series)
+        self.episodes: list[Episode] = []
+        self.runner = pi.runner(get_endpoint(route.endpoint))
+        self.model = served_model_id(route.model)
+        self.info = {"name": "pi", "version": pi.version, "endpoint": route.endpoint}
+
+    def start(self, instructions: str, *, fresh: bool) -> None:
+        """Each assignment carries its own instructions and handoff."""
+
+    def bind(self, request: RoleRequest) -> tuple[Runner, RoleRequest]:
+        return self.runner, replace(request, model_route=self.model, runner_info=self.info)
+
+
+#: the harnesses a role's settings may name, each by what runs a role in it
+HARNESSES: dict[str, Callable[[WorkflowRunner, Role], RoleAgent]] = {
+    DEFAULT_HARNESS: NativeAgent, "pi": PiAgent}
+
+
+def check_harness(name: str) -> str:
+    if name not in HARNESSES:
+        raise ConfigError(f"unknown harness {name!r}: choose from {', '.join(HARNESSES)}")
+    return name
+
+
+def check_roles(settings: dict[str, RoleSettings]) -> None:
+    """Refuse settings that name a role or a harness there is not. An endpoint is checked
+    where it is resolved."""
+    for role, held in settings.items():
+        if role not in ROLES:
+            raise ConfigError(f"unknown role {role!r} in [roles]: choose from {', '.join(ROLES)}")
+        try:
+            check_harness(held.harness)
+        except ConfigError as exc:
+            raise ConfigError(f"[roles.{role}] {exc}") from None
+
+
 class WorkflowRunner(Conductor):
-    """Supply a native runner per role and read usage from all recorded model calls."""
+    """Conduct a study with an agent per role, each the model and the harness named for it."""
 
     def __init__(self, model: str, ctx: ToolContext, *, transcript_dir: Path,
                  lead_completion_fn=None, critic_completion_fn=None, max_turns: int = 40,
                  endpoint=None, images: bool | None = None, critic_model=None, critic_endpoint=None,
                  operator_model=None, operator_endpoint=None, operator_completion_fn=None,
-                 spec: Path | None = None):
+                 spec: Path | None = None, harnesses: dict[str, str] | None = None):
         self.lead = RoleModel(model, endpoint)
         self.critic = self.lead.override(critic_model, critic_endpoint)
         self.operator = self.lead.override(operator_model, operator_endpoint)
-        self.operator_completion_fn = operator_completion_fn
         self.transcript_dir = Path(transcript_dir)
-        self.lead_completion_fn = lead_completion_fn
-        self.critic_completion_fn = critic_completion_fn
+        self.completion_fns = {"lead": lead_completion_fn, "critic": critic_completion_fn,
+                               "operator": operator_completion_fn}
         super().__init__(ctx, journal=Transcript(self.transcript_dir, episode_id=LEAD_EPISODE),
-                         bind=self._bind, start_lead=self._start_lead, max_turns=max_turns,
+                         bind=lambda request: self.agents[request.role].bind(request),
+                         start_lead=lambda *args, **kwargs: self.agents["lead"].start(
+                             *args, **kwargs), max_turns=max_turns,
                          images=image_capable(self.critic.endpoint) if images is None else images,
                          spec=Path(spec) if spec else None)
+        named = harnesses or {}
+        self.agents: dict[str, RoleAgent] = {
+            role: HARNESSES[check_harness(named.get(role, DEFAULT_HARNESS))](self, role)
+            for role in ROLES}
 
     def run(self, question: str, *, resume: bool = False, reply: str = "") -> NativeWorkflowResult:
-        self.lead_episodes = []
-        self.operator_episodes = []
-        self.lead_runner = NativeRunner(build_loop(
-            self.ctx, self.lead.model, endpoint=self.lead.endpoint,
-            completion_fn=self.lead_completion_fn, max_turns=self.max_turns,
-            transcript_dir=self.transcript_dir), self.lead_episodes)
+        for agent in self.agents.values():
+            agent.episodes.clear()
         result = super().run(question, resume=resume, reply=reply)
-        return NativeWorkflowResult(**vars(result), lead_episodes=self.lead_episodes,
-                                    operator_episodes=self.operator_episodes)
+        return NativeWorkflowResult(**vars(result),
+                                    lead_episodes=list(self.agents["lead"].episodes),
+                                    operator_episodes=list(self.agents["operator"].episodes))
 
-    def _start_lead(self, instructions: str, *, fresh: bool) -> None:
-        history = _saved_history(self.journal) if not fresh and self.journal.path.exists() else None
-        self.lead_runner.start(self.journal, instructions, history=history, fresh=fresh)
-
-    def _bind(self, request: RoleRequest):
-        if request.role == "lead":
-            runner = self.lead_runner
-        elif request.role == "critic":
-            runner = NativeRunner(build_loop(
-                self.ctx, self.critic.model, endpoint=self.critic.endpoint, tool_profile="critic",
-                completion_fn=self.critic_completion_fn, transcript_dir=self.transcript_dir,
-                max_turns=request.limits.model_calls, images=self.images))
-            runner.start(Transcript(self.transcript_dir), request.instructions)
-        else:
-            runner = NativeRunner(build_loop(
-                self.ctx, self.operator.model, endpoint=self.operator.endpoint,
-                completion_fn=self.operator_completion_fn, tool_profile="operator",
-                token_budget=request.limits.session_tokens, spend_limit=request.limits.study_tokens,
-                max_turns=request.limits.model_calls, assigned_stage=request.assigned_stage,
-                assigned_submission=request.assigned_recovery,
-                mandate_digest=request.mandate_digest, transcript_dir=self.transcript_dir),
-                self.operator_episodes)
-            runner.start(Transcript(self.transcript_dir, episode_id=request.assignment_id),
-                         request.instructions)
-        bound = replace(request, transcript_ref=str(runner.loop.transcript.path))
-        return runner, runner.prepare(bound)
-
-    _activity = staticmethod(tool_activity)
+    def _activity(self, events: list[dict]) -> list[dict]:
+        """A conversation held in this process records its calls in the transcript; of any
+        other, the ledger holds them."""
+        return tool_activity(events) if self.agents["lead"].in_process else super()._activity(
+            events)
 
     def _operator_events(self) -> list[str]:
         """The provenance ids of what the workflow's operator sessions did."""
-        return [e["provenance_id"] for path in sorted(self.transcript_dir.glob("operator-*.jsonl"))
+        held = [e["provenance_id"] for path in sorted(self.transcript_dir.glob("operator-*.jsonl"))
                 for e in Transcript(self.transcript_dir, episode_id=path.stem).events()
                 if e.get("provenance_id")]
-
-
-class PiWorkflow(Conductor):
-    """Run each role in a new Pi process. Only the study journal survives."""
-
-    def __init__(self, model: str, ctx: ToolContext, *, transcript_dir: Path,
-                 max_turns: int = 40, endpoint=None, critic_model=None, critic_endpoint=None,
-                 operator_model=None, operator_endpoint=None, spec: Path | None = None):
-        from myrmidon.errors import ConfigError
-        from myrmidon.server.clients.pi.runner import Pi
-        from myrmidon.server.endpoints import DIRECT_PROVIDER, get_endpoint
-
-        self.lead = RoleModel(model, endpoint)
-        self.critic = self.lead.override(critic_model, critic_endpoint)
-        self.operator = self.lead.override(operator_model, operator_endpoint)
-        self.pi = Pi(ctx.config.session.pi_series)
-        self.runners = {}
-        for role in (self.lead, self.critic, self.operator):
-            if not role.endpoint or role.endpoint == DIRECT_PROVIDER:
-                raise ConfigError("Pi requires a named --endpoint for every role.")
-            if role.endpoint not in self.runners:
-                self.runners[role.endpoint] = self.pi.runner(get_endpoint(role.endpoint))
-        super().__init__(ctx, journal=Transcript(transcript_dir, episode_id=LEAD_EPISODE),
-                         bind=self._bind, max_turns=max_turns, spec=spec,
-                         images=image_capable(self.critic.endpoint))
-
-    def _bind(self, request: RoleRequest):
-        from myrmidon.server.endpoints import served_model_id
-
-        route = getattr(self, request.role)
-        info = {"name": "pi", "version": self.pi.version, "endpoint": route.endpoint}
-        return self.runners[route.endpoint], replace(
-            request, model_route=served_model_id(route.model), runner_info=info)
+        return list(dict.fromkeys([*held, *super()._operator_events()]))

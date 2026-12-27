@@ -223,9 +223,38 @@ depends on its active context budget, which the plugin cannot currently supply t
 server. Configure a measured limit with `serve --delivery-limit N --delivery-unit characters`
 when available; no context-dependent limit is guessed automatically.
 
+### Choose who fills each role of a workflow
+
+`myrmidon workflow` conducts a study with three roles: the `lead` prepares and
+interprets it, the `critic` reviews the proposal and the report, and the
+`operator` diagnoses a stopped run. Name the model and the harness of each in
+the project's `.myrmidon.toml` or the machine config:
+
+```toml
+[roles.lead]
+model = "openai/study-model"
+endpoint = "research"          # a name from endpoints.toml, or "none"
+harness = "native"             # "native" (default) or "pi"
+
+[roles.critic]
+model = "openai/review-model"
+```
+
+A critic or operator that names no model or endpoint takes the lead's. A role
+that names no harness runs in `native`. With a lead model here, `workflow` needs
+no `--model`. A table in the project file replaces the machine's table for the
+same role.
+
+A flag overrides the settings for that run. `--model` and `--endpoint` set the
+lead's, `--critic-model`, `--critic-endpoint`, `--operator-model` and
+`--operator-endpoint` the other roles', and `--runner` the harness of all three.
+An unknown role, harness or endpoint stops the command before any model call and
+lists the names it could be.
+
 ### Conduct a workflow with Pi
 
-`workflow` defaults to `--runner native`. For `--runner pi`, install the Pi 1.4
+A role runs in Pi with `harness = "pi"` in its settings, and every role with
+`--runner pi`. Install the Pi 1.4
 npm CLI and Node on Linux with Landlock and seccomp. Put `pi` on PATH or set
 `MYRMIDON_PI_BIN` to its executable. In a source checkout with the development
 dependencies installed, run `python scripts/check_client.py pi` to check this

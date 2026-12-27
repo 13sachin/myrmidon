@@ -5,7 +5,6 @@ and the model endpoints."""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
 
 import typer
 
@@ -193,7 +192,7 @@ def agent_critic(
 WORKFLOW_EXIT_CODES = {"completed": 0, "stopped": 1, "needs_researcher": 4}
 
 
-def _workflow_usage(directory, runner, result):
+def _transcript_usage(directory, workflow, result):
     """What each role's model calls of this run took, read from the transcripts: the lead's
     from the events its transcript gained in the run, every session of it; a review's or a
     diagnosis's from its own transcript. ``prompt_tokens`` sums each call's whole prompt;
@@ -206,7 +205,7 @@ def _workflow_usage(directory, runner, result):
     for name, sessions in (("lead", [LEAD_EPISODE]),
                            ("critic", [v.episode_id for v in result.critic_verdicts]),
                            ("operator", [e.episode_id for e in result.operator_episodes])):
-        model = getattr(runner, name)
+        model = getattr(workflow, name)
         endpoint = None if model.endpoint == DIRECT_PROVIDER else model.endpoint
         row = dict(model=model.model, endpoint=endpoint, calls=0, episodes=0,
                    prompt_tokens=0, completion_tokens=0, new_tokens=0, cached_tokens=0)
@@ -233,8 +232,9 @@ def _workflow_usage(directory, runner, result):
     return roles
 
 
-def _supervised_summary(workflow, result):
-    """Read reconciled charges once, including interrupted and unmeasured calls."""
+def _journal_usage(workflow, result):
+    """Read reconciled charges once, including interrupted and unmeasured calls: each role's
+    row, the lead's sessions and the roles a session of which failed."""
     from myrmidon.orchestration.roles import RoleResult
 
     roles = {}
@@ -244,7 +244,7 @@ def _supervised_summary(workflow, result):
         roles[name] = dict(model=route.model, endpoint=route.endpoint, episodes=0, calls=0,
                            **dict.fromkeys(counts, 0))
     lead = []
-    failed = False
+    failed = set()
     events = workflow.journal.events()[result.lead_events_before:]
     assigned = {e["assignment_id"] for e in events if e["kind"] == "role_assignment"}
     for event in events:
@@ -257,11 +257,57 @@ def _supervised_summary(workflow, result):
         usage = {key: reply.usage.get(key, 0) for key in counts}
         for key in counts:
             row[key] += usage[key]
-        failed |= reply.outcome == "failed"
+        if reply.outcome == "failed":
+            failed.add(event["role"])
         if event["role"] == "lead":
             lead.append(dict(episode_id=reply.transcript_ref, stop_reason=reply.stop,
                              model_retries=0, **usage))
     return roles, lead, failed
+
+
+def _workflow_summary(directory, workflow, result):
+    """(each role's usage, the lead's sessions, whether a session failed): of a role run in
+    this process from its transcripts, of any other from the study's journal."""
+    from myrmidon.server.agent.loop import StopReason
+
+    here = {name for name, agent in workflow.agents.items() if agent.in_process}
+    kept = _transcript_usage(directory, workflow, result)
+    charged, lead, ended = _journal_usage(workflow, result)
+    sessions = [*result.lead_episodes, *result.operator_episodes,
+                *(result.critic_verdicts if "critic" in here else [])]
+    failed = bool(ended - here) or any(s.stop_reason == StopReason.MODEL_ERROR for s in sessions)
+    if "lead" in here:
+        lead = [e.model_dump(mode="json", include={
+            "episode_id", "stop_reason", "prompt_tokens", "completion_tokens", "new_tokens",
+            "cached_tokens", "error", "error_status", "error_body", "model_retries"},
+            exclude_none=True) for e in result.lead_episodes]
+    return {name: (kept if name in here else charged)[name] for name in kept}, lead, failed
+
+
+def _role_settings(config: str, runner: str):
+    """(each role's settings, the harness each runs in): the project's or machine's
+    ``[roles]``, else those of the file ``--config`` names, with ``--runner`` in place of
+    every harness. Refused here, before a study is made or a model is asked."""
+    from pydantic import ValidationError
+
+    from myrmidon.config import MyrmidonConfig, RoleSettings
+    from myrmidon.errors import ConfigError
+    from myrmidon.server.agent.workflow import ROLES, check_harness, check_roles
+
+    try:
+        stated = (MyrmidonConfig.from_file(config) if config else MyrmidonConfig.load()).roles
+        check_roles(stated)
+        if runner:
+            check_harness(runner)
+    except ValidationError as exc:
+        typer.echo("error: " + "; ".join(
+            f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
+        raise typer.Exit(2) from None
+    except ConfigError as exc:
+        typer.echo(f"error: {exc}")
+        raise typer.Exit(2) from None
+    settings = {role: stated.get(role, RoleSettings()) for role in ROLES}
+    return settings, {role: runner or held.harness for role, held in settings.items()}
 
 
 def _workflow_counts(ws):
@@ -286,8 +332,9 @@ def _workflow_counts(ws):
 def agent_workflow(
     question: str = typer.Argument("", help="the study's question; with --spec, its aim; "
                                    "a study is made when the project holds none"),
-    runner: Literal["native", "pi"] = typer.Option(
-        "native", "--runner", help="Run each role natively or in a confined Pi RPC session."),
+    runner: str = typer.Option(
+        "", "--runner", help="run every role in this harness, native or pi, in place of the "
+        "one its [roles] settings name (default native)"),
     spec: str = typer.Option("", "--spec", help="a study spec (spec.yaml): build the study "
                              "it states in the lead's place, review it, and stop for the "
                              "approval; a study is made when the project holds none"),
@@ -330,9 +377,8 @@ def agent_workflow(
     import json
 
     from myrmidon.errors import MyrmidonError
-    from myrmidon.server.agent.loop import StopReason
     from myrmidon.server.agent.session import run_transcripts
-    from myrmidon.server.agent.workflow import PiWorkflow, WorkflowRunner
+    from myrmidon.server.agent.workflow import WorkflowRunner
 
     if not (question or spec or resume):
         typer.echo("error: give the study's question, or its spec (--spec)")
@@ -347,8 +393,13 @@ def agent_workflow(
             typer.echo(f"refused: this shell is inside {client}. A reply to a review is the "
                        "researcher's own, given at a terminal")
             raise typer.Exit(2)
-    chosen = agent_endpoint(endpoint)
-    model = agent_model(model, chosen)
+    settings, harnesses = _role_settings(config, runner)
+    lead, critic, operator = settings["lead"], settings["critic"], settings["operator"]
+    chosen = agent_endpoint(endpoint or lead.endpoint or "")
+    critic_endpoint, operator_endpoint = (
+        agent_endpoint(name) if name else None for name in (
+            critic_endpoint or critic.endpoint, operator_endpoint or operator.endpoint))
+    model = agent_model(model or lead.model or "", chosen, remember=bool(model or not lead.model))
     try:
         ctx, standing = (loop_context(study, config, mock), "existing") if resume \
             else _workflow_context(question, spec, study, config, mock)
@@ -358,27 +409,17 @@ def agent_workflow(
 
             question = read_spec(Path(spec)).aim
         directory = run_transcripts(ctx)
-        factory = PiWorkflow if runner == "pi" else WorkflowRunner
-        workflow = factory(
+        workflow = WorkflowRunner(
             model, ctx, transcript_dir=directory, max_turns=max_turns, endpoint=chosen,
-            critic_model=critic_model, operator_model=operator_model,
-            critic_endpoint=agent_endpoint(critic_endpoint) if critic_endpoint else None,
-            operator_endpoint=agent_endpoint(operator_endpoint) if operator_endpoint else None,
-            spec=Path(spec) if spec and not resume else None)
+            critic_model=critic_model or critic.model,
+            operator_model=operator_model or operator.model,
+            critic_endpoint=critic_endpoint, operator_endpoint=operator_endpoint,
+            spec=Path(spec) if spec and not resume else None, harnesses=harnesses)
         result = workflow.run(question, resume=resume, reply=reply)
     except MyrmidonError as exc:
         typer.echo(f"error: {exc}")
         raise typer.Exit(2) from None
-    if runner == "pi":
-        roles, lead, failed = _supervised_summary(workflow, result)
-    else:
-        roles = _workflow_usage(directory, workflow, result)
-        sessions = [*result.lead_episodes, *result.critic_verdicts, *result.operator_episodes]
-        failed = any(s.stop_reason == StopReason.MODEL_ERROR for s in sessions)
-        lead = [e.model_dump(mode="json", include={
-            "episode_id", "stop_reason", "prompt_tokens", "completion_tokens", "new_tokens",
-            "cached_tokens", "error", "error_status", "error_body", "model_retries"},
-            exclude_none=True) for e in result.lead_episodes]
+    roles, sessions, failed = _workflow_summary(directory, workflow, result)
     typer.echo(json.dumps({
         "status": result.status, "awaits_approval": result.awaits_approval,
         "guided": result.guided, "report_status": result.report_status,
@@ -386,7 +427,7 @@ def agent_workflow(
             "checkpoint", "decision", "issues", "digest", "visual_inspection", "unread",
             "superseded", "prompt_tokens", "completion_tokens", "error"}, exclude_none=True)
             for v in result.critic_verdicts],
-        "lead_episodes": lead,
+        "lead_episodes": sessions,
         "workspace": result.workspace, "blocker": result.blocker,
         "live_job_ids": result.live_job_ids,
         "execution_digest": result.execution_digest,

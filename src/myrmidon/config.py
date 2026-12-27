@@ -296,6 +296,20 @@ class SessionEnvelope(BaseModel):
         return f"envelope:{self.max_cores}x{self.max_minutes}"
 
 
+#: the harness a workflow role runs in where its settings name none
+DEFAULT_HARNESS = "native"
+
+
+class RoleSettings(BaseModel, extra="forbid"):
+    """Who fills one role of a workflow, ``[roles.<lead|critic|operator>]``: the model, the
+    named endpoint that serves it and the harness it runs in. The critic and the operator
+    take the lead's model and endpoint where theirs name none."""
+
+    model: str | None = Field(default=None, min_length=1)
+    endpoint: str | None = Field(default=None, min_length=1)
+    harness: str = DEFAULT_HARNESS
+
+
 class SandboxSettings(BaseModel):
     """The session's sandbox, the person's to set: the directories a session may read beyond
     its study and its project directory (a shared data set, a colleague's prepared system),
@@ -345,6 +359,9 @@ class MyrmidonConfig(BaseModel):
     compute: ComputeDefaults = Field(default_factory=ComputeDefaults)
     session: SessionEnvelope = Field(default_factory=SessionEnvelope)
     sandbox: SandboxSettings = Field(default_factory=SandboxSettings)
+    # by role name; the names, harnesses and skills are checked where a workflow starts
+    # (server/agent/workflow.py ``check_roles``)
+    roles: dict[str, RoleSettings] = Field(default_factory=dict)
     # which layers of input sets and protocols a session reads (knowledge/catalog.py): the
     # package's own pack ("engine"), the directory beside the machine config ("site"), the
     # project's ("project"). ["engine"] is a session on the shipped knowledge alone

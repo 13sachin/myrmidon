@@ -75,7 +75,8 @@ def test_agent_endpoint(tmp_path, monkeypatch, endpoint, prefs, model, expected)
     assert agent_model("", agent_endpoint("")) == (model or "remembered-model")
 
 
-def _scripted_run(monkeypatch, tmp_path, args, *replies, command=("run", "a question")):
+def _scripted_run(monkeypatch, tmp_path, args, *replies, command=("run", "a question"),
+                  settings=""):
     """`myrmidon run` (or ``command``) with a scripted model, a config file and a fresh
     HOME."""
     from tests.unit.server.agent.test_loop import FakeMessage, scripted
@@ -90,7 +91,8 @@ def _scripted_run(monkeypatch, tmp_path, args, *replies, command=("run", "a ques
     monkeypatch.setattr(pydantic_adapter, "PydanticCompletion", lambda **kw: model)
     path = tmp_path / "c.toml"
     # no acpype found: neither on PATH nor beside this interpreter, so nothing is run
-    path.write_text(f'studies_root = "{tmp_path / "studies"}"\nacpype_bin = "acpype-absent"\n')
+    path.write_text(f'studies_root = "{tmp_path / "studies"}"\nacpype_bin = "acpype-absent"\n'
+                    + settings)
     return CliRunner().invoke(app, [*command, "--model", "fake", "--config", str(path),
                                     *args])
 
@@ -272,8 +274,24 @@ def test_workflow_asks_which_study_when_the_project_holds_some(monkeypatch, tmp_
     assert list(iter_workspaces(root)) == held
 
 
+ROLE_TABLES = """
+[roles.lead]
+model = "unused"
+endpoint = "alternate"
+[roles.critic]
+model = "referee"
+endpoint = "alternate"
+[roles.operator]
+model = "recovery"
+"""
+
+
 @pytest.mark.parametrize("overrides,critic,operator", [
     pytest.param([], ("fake", "lead"), ("fake", "lead"), id="defaults"),
+    pytest.param([ROLE_TABLES], ("referee", "alternate"), ("recovery", "lead"),
+                 id="settings-of-each-role"),
+    pytest.param([ROLE_TABLES, "--critic-model", "other", "--critic-endpoint", "none"],
+                 ("other", None), ("recovery", "lead"), id="flags-over-settings"),
     pytest.param(["--critic-model", "referee", "--operator-endpoint", "alternate"],
                  ("referee", "lead"), ("fake", "alternate"),
                  id="critic-model-and-operator-endpoint"),
@@ -309,9 +327,11 @@ def test_workflow_role_overrides_and_telemetry(
             return FakeResponse(FakeMessage(tool_calls=[FakeToolCall("doctor", {})]))
         return FakeResponse(FakeMessage(content=REPLIES.get(len(seen), APPROVES)))
 
-    args = ["--study", str(ws_ctx.workspace.root), "--endpoint", "lead", *overrides]
+    settings = "".join(o for o in overrides if o is ROLE_TABLES)
+    args = ["--study", str(ws_ctx.workspace.root), "--endpoint", "lead",
+            *(o for o in overrides if o is not ROLE_TABLES)]
     command = ("workflow", "Which atoms hold the ion?")
-    out = _scripted_run(monkeypatch, tmp_path, args, model, command=command)
+    out = _scripted_run(monkeypatch, tmp_path, args, model, command=command, settings=settings)
     assert out.exit_code == 0, out.output
     first = json.loads(out.stdout)
     assert first["status"] == "completed"
@@ -340,7 +360,8 @@ def test_workflow_role_overrides_and_telemetry(
     def unexpected(**kwargs):
         pytest.fail("a clean resume must use the recorded review without a model call")
 
-    resumed = _scripted_run(monkeypatch, tmp_path, [*args, "--resume"], unexpected, command=command)
+    resumed = _scripted_run(monkeypatch, tmp_path, [*args, "--resume"], unexpected, command=command,
+                            settings=settings)
     assert resumed.exit_code == 0, resumed.output
     restored = json.loads(resumed.stdout)
     assert restored["status"] == "completed"
@@ -351,6 +372,67 @@ def test_workflow_role_overrides_and_telemetry(
     assert {key: restored[key] for key in counters} == counters
     assert "scripted-lead-key" not in out.output + resumed.output
     assert "scripted-alternate-key" not in out.output + resumed.output
+
+
+@pytest.mark.parametrize("settings,args,named", [
+    ('[roles.referee]\nmodel = "m"\n', [], ("referee", "lead", "critic", "operator")),
+    ('[roles.critic]\nharness = "cursor"\n', [], ("cursor", "critic", "native", "pi")),
+    ("", ["--runner", "cursor"], ("cursor", "native", "pi")),
+    ('[roles.critic]\nendpoint = "absent"\n', [], ("absent", "lab")),
+    ('[roles.lead]\nmodle = "m"\n', [], ("roles.lead.modle",)),
+])
+def test_unknown_role_settings_stop_before_a_study_or_a_model_call(
+        monkeypatch, tmp_path, settings, args, named):
+    monkeypatch.setenv("MYRMIDON_ENDPOINTS", str(tmp_path / "endpoints.toml"))
+    monkeypatch.setenv("LAB_KEY", "scripted")
+    (tmp_path / "endpoints.toml").write_text(
+        '[endpoints.lab]\napi_base = "https://lab.invalid/v1"\nkey_env = "LAB_KEY"\n')
+
+    def unexpected(**kwargs):
+        pytest.fail("no model is called on settings that name nothing")
+
+    out = _scripted_run(monkeypatch, tmp_path, args, unexpected, settings=settings,
+                        command=("workflow", "A question"))
+    assert out.exit_code == 2 and isinstance(out.exception, SystemExit), out.output
+    assert [name for name in named if name not in out.output] == []
+    assert not (tmp_path / "studies").exists()
+
+
+def test_a_further_harness_is_one_entry(monkeypatch, ws_ctx, tmp_path):
+    import json
+
+    from tests.unit.server.agent.test_loop import FakeMessage
+    from tests.unit.server.agent.test_workflow import _drafted
+
+    from myrmidon.orchestration.roles import RoleResult
+    from myrmidon.server.agent import workflow
+
+    _drafted(ws_ctx, monkeypatch)
+    asked = []
+
+    class Other:
+        in_process, episodes = False, []
+
+        def __init__(self, conducted, role):
+            self.model = getattr(conducted, role).model
+
+        def bind(self, request):
+            return self, request
+
+        def run(self, request, cancel):
+            asked.append((request.role, self.model))
+            return RoleResult("completed", "", APPROVES, dict(
+                prompt_tokens=7, completion_tokens=3, model_calls=1), request.assignment_id)
+
+    monkeypatch.setitem(workflow.HARNESSES, "other", Other)
+    out = _scripted_run(monkeypatch, tmp_path, ["--study", str(ws_ctx.workspace.root)],
+                        FakeMessage(content="Prepared."), command=("workflow", "a question"),
+                        settings='[roles.critic]\nmodel = "referee"\nharness = "other"\n')
+    printed = json.loads(out.stdout)
+    assert (out.exit_code, printed["status"]) == (0, "completed"), out.output
+    assert asked == [("critic", "referee")] * 2
+    assert (printed["roles"]["critic"]["prompt_tokens"], printed["roles"]["lead"]["calls"],
+            len(printed["lead_episodes"])) == (14, 1, 1)
 
 
 def test_the_last_transcript_event_says_how_the_run_ended(monkeypatch, tmp_path):

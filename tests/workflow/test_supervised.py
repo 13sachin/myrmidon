@@ -559,7 +559,7 @@ requires_pi = pytest.mark.skipif(not PI or not Path(PI).is_file(),
 def test_pi_rejects_an_unqualified_route_before_inference(
         ws_ctx, model, series, window, output, monkeypatch):
     from myrmidon.errors import ConfigError
-    from myrmidon.server.agent.workflow import PiWorkflow
+    from myrmidon.server.agent.workflow import WorkflowRunner
     from myrmidon.server.endpoints import Endpoint
 
     endpoint = Endpoint(name="local", api_base="http://127.0.0.1", key_env="LOCAL_MODEL",
@@ -568,8 +568,8 @@ def test_pi_rejects_an_unqualified_route_before_inference(
     monkeypatch.setenv("LOCAL_MODEL", "provider-marker")
     ws_ctx.config.session.pi_series = series
     with pytest.raises(ConfigError):
-        PiWorkflow("lead", ws_ctx, transcript_dir=ws_ctx.workspace.state_dir,
-                   endpoint="local")
+        WorkflowRunner("lead", ws_ctx, transcript_dir=ws_ctx.workspace.state_dir,
+                       endpoint="local", harnesses={"critic": "pi"})
     assert not model[1]
 
 
@@ -614,7 +614,7 @@ def test_pi_cannot_use_builtin_tools_or_bypass_the_assignment(ws_ctx, model, mon
 def test_pi_changes_only_the_model_and_holds_the_full_window(ws_ctx, model, monkeypatch):
     from myrmidon.orchestration.conductor import workflow_system_prompt
     from myrmidon.orchestration.roles import Attachment
-    from myrmidon.server.agent.workflow import PiWorkflow
+    from myrmidon.server.agent.workflow import WorkflowRunner
     from myrmidon.server.endpoints import Endpoint
 
     (host, port), requests, _, _ = model
@@ -627,7 +627,8 @@ def test_pi_changes_only_the_model_and_holds_the_full_window(ws_ctx, model, monk
     figure = Attachment("plot.png", hashlib.sha256(image).hexdigest(), "image/png", image)
 
     def invoke(name, budget):
-        workflow = PiWorkflow(name, ws_ctx, transcript_dir=directory, endpoint="local")
+        workflow = WorkflowRunner(name, ws_ctx, transcript_dir=directory, endpoint="local",
+                                  harnesses={"critic": "pi"})
         work = assignment(ws_ctx, "critic", "post_analysis", workflow_system_prompt(),
                           "Review this.\n", session_tokens=budget, study_tokens=100000,
                           model_calls=1, attachments=(figure,))
