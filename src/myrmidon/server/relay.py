@@ -650,15 +650,13 @@ _DETAILS = {kind: {**keys, "id": _text_or_none, "format": _text_or_none, "index"
                 "reasoning.encrypted": {"data": _text}}.items()}
 #: what may follow a Chat Completions opening, by role, each key with what builds its value
 _MESSAGES = {
-    "user": {"content": _content},
     "assistant": {"content": lambda v: None if v is None else _content(v),
                   "tool_calls": _tool_calls, "reasoning": _text, "reasoning_content": _text,
                   "reasoning_text": _text, "reasoning_details": _reasoning_details},
     "tool": {"content": _content, "tool_call_id": _text, "name": _text},
 }
 #: the keys each such message must carry
-_MESSAGE_REQUIRED = {"user": {"content"}, "assistant": set(),
-                     "tool": {"content", "tool_call_id"}}
+_MESSAGE_REQUIRED = {"assistant": set(), "tool": {"content", "tool_call_id"}}
 #: the settings a Responses request may carry beside its input, with what builds each
 _SETTINGS = {
     "tool_choice": lambda v: _choice(v, _TOOL_CHOICES),

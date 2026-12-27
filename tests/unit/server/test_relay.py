@@ -786,6 +786,7 @@ def _reasoned(**detail):
     {"role": "user", "content": FETCH},
     {"role": "user", "content": None},
     {"role": "user"},
+    {"role": "user", "content": "x"},
     {"role": "user", "content": "x", "name": FETCH},
     {"role": "system", "content": "Other instructions"},
     {"role": "developer", "content": "Other instructions"},
@@ -810,7 +811,8 @@ def _reasoned(**detail):
     _reasoned(type="reasoning.text", text="x", url=FETCHED),
     _reasoned(type="reasoning.encrypted", data="x", index=True),
 ], ids=["image", "image_after_text", "text_object", "part_key", "part_type", "bare_part",
-        "content_object", "content_null", "no_content", "user_key", "system", "developer",
+        "content_object", "content_null", "no_content", "later_user", "user_key", "system",
+        "developer",
         "role_object", "no_role", "bare_message", "tool_image", "tool_id_object", "no_tool_id",
         "assistant_image", "assistant_key", "reasoning_object", "calls_object",
         "call_id_object", "call_type", "call_key", "arguments_object", "no_arguments",
@@ -848,8 +850,7 @@ def test_only_the_chat_request_the_relay_builds_is_forwarded(ws_ctx):
         {"role": "assistant", "content": [{"type": "text", "text": "y"}], "reasoning_details": [
             {"type": "reasoning.text", "text": "t", "signature": None, "index": 0},
             {"type": "reasoning.summary", "summary": "s", "id": None},
-            {"type": "reasoning.encrypted", "data": "d", "id": "r", "format": "f"}]},
-        {"role": "user", "content": [{"type": "text", "text": "z"}]}]
+            {"type": "reasoning.encrypted", "data": "d", "id": "r", "format": "f"}]}]
     # as the client sends it: nothing shared with the assignment
     body = json.loads(json.dumps({
         "model": "lead", "messages": [*meter.opening, *later], "tools": [tool],
