@@ -19,7 +19,8 @@ from pathlib import Path
 import pytest
 
 from myrmidon.config import MyrmidonConfig
-from myrmidon.core.mandate import read_mandate
+from myrmidon.core.mandate import approval_deviations
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY, ToolContext
 from myrmidon.engines.discovery import discover
 from myrmidon.server.mcp_server import build_backend
@@ -213,7 +214,9 @@ def test_full_chain_on_trp_cage(real_ctx, approve_mandate):
     # backbone held in place, so it barely moves
     measured = call(ctx, "observable_measure", deliverable="backbone RMSD")
     assert measured.result.frames >= 2 and 0 <= stated(measured, "max") < 1.0, measured.summary
-    pinned = read_mandate(ws).system
+    # the approval was given over this protocol, so its pins are the approved ones
+    assert approval_deviations(ws)["protocol_changed"] is False
+    pinned = read_protocol(ws).system
     event = ws.ledger.get(measured.provenance_id)
     assert event.measured["selections"]["protein"] == {
         "sha256": pinned.resolved["protein"].sha256, "manifest": pinned.manifest.digest}
