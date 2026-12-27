@@ -296,9 +296,9 @@ def _role_settings(config: str, runner: str):
 
     try:
         stated = (MyrmidonConfig.from_file(config) if config else MyrmidonConfig.load()).roles
-        check_roles(stated)
         if runner:
             check_harness(runner)
+        check_roles(stated, runner)
     except ValidationError as exc:
         typer.echo("error: " + "; ".join(
             f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()))
@@ -333,8 +333,8 @@ def agent_workflow(
     question: str = typer.Argument("", help="the study's question; with --spec, its aim; "
                                    "a study is made when the project holds none"),
     runner: str = typer.Option(
-        "", "--runner", help="run every role in this harness, native or pi, in place of the "
-        "one its [roles] settings name (default native)"),
+        "", "--runner", help="run every role in this harness, native, pi or codex, in place "
+        "of the one its [roles] settings name (default native)"),
     spec: str = typer.Option("", "--spec", help="a study spec (spec.yaml): build the study "
                              "it states in the lead's place, review it, and stop for the "
                              "approval; a study is made when the project holds none"),
@@ -379,7 +379,7 @@ def agent_workflow(
 
     from myrmidon.errors import MyrmidonError
     from myrmidon.server.agent.session import run_transcripts
-    from myrmidon.server.agent.workflow import WorkflowRunner
+    from myrmidon.server.agent.workflow import HARNESSES, WorkflowRunner, check_taken
 
     if not (question or spec or resume):
         typer.echo("error: give the study's question, or its spec (--spec)")
@@ -396,11 +396,21 @@ def agent_workflow(
             raise typer.Exit(2)
     settings, harnesses = _role_settings(config, runner)
     lead, critic, operator = settings["lead"], settings["critic"], settings["operator"]
-    chosen = agent_endpoint(endpoint or lead.endpoint or "")
+    try:
+        for role, named in (("lead", endpoint), ("critic", critic_endpoint),
+                            ("operator", operator_endpoint)):
+            check_taken(role, harnesses[role], endpoint=named)
+    except MyrmidonError as exc:
+        typer.echo(f"error: {exc}")
+        raise typer.Exit(2) from None
+    # a lead whose harness reads no endpoint resolves none, and remembers no choice
+    endpoints = "endpoint" in HARNESSES[harnesses["lead"]].takes
+    chosen = agent_endpoint(endpoint or lead.endpoint or "") if endpoints else None
     critic_endpoint, operator_endpoint = (
         agent_endpoint(name) if name else None for name in (
             critic_endpoint or critic.endpoint, operator_endpoint or operator.endpoint))
-    model = agent_model(model or lead.model or "", chosen, remember=bool(model or not lead.model))
+    model = agent_model(model or lead.model or "", chosen,
+                        remember=endpoints and bool(model or not lead.model))
     try:
         ctx, standing = (loop_context(study, config, mock), "existing") if resume \
             else _workflow_context(question, spec, study, config, mock)

@@ -79,6 +79,8 @@ class RoleAgent(Protocol):
     #: the study's journal alone records what the role did and used
     episodes: list[Episode]
     in_process: bool
+    #: the optional role settings the harness reads, of those not every harness reads
+    takes: frozenset[str]
 
     def start(self, instructions: str, *, fresh: bool) -> None:
         """Begin the lead's conversation, or carry on the recorded one."""
@@ -92,6 +94,7 @@ class NativeAgent:
     phase, every review and diagnosis has a new one."""
 
     in_process = True
+    takes = frozenset({"endpoint"})
 
     def __init__(self, workflow: WorkflowRunner, role: Role):
         self.workflow, self.role = workflow, role
@@ -139,6 +142,7 @@ class PiAgent:
     """A role in a new confined Pi process per assignment. Only the study journal survives."""
 
     in_process = False
+    takes = frozenset({"endpoint"})
 
     def __init__(self, workflow: WorkflowRunner, role: Role):
         from myrmidon.server.clients.pi.runner import Pi
@@ -160,9 +164,34 @@ class PiAgent:
         return self.runner, replace(request, model_route=self.model, runner_info=self.info)
 
 
+class CodexAgent:
+    """A role in a new confined Codex process per assignment, on the person's ChatGPT
+    subscription, which no endpoint serves. Only the study journal survives."""
+
+    in_process = False
+    takes = frozenset({"effort"})
+
+    def __init__(self, workflow: WorkflowRunner, role: Role):
+        from myrmidon.server.clients.codex.runner import Codex
+
+        held = workflow.ctx.config.roles.get(role)
+        self.episodes: list[Episode] = []
+        self.runner = Codex(getattr(workflow, role).model,
+                            **({"effort": held.effort} if held and held.effort else {}))
+        self.info = {"name": "codex", "version": self.runner.version,
+                     "effort": self.runner.effort}
+
+    def start(self, instructions: str, *, fresh: bool) -> None:
+        """Each assignment carries its own instructions and handoff."""
+
+    def bind(self, request: RoleRequest) -> tuple[Runner, RoleRequest]:
+        return self.runner, replace(request, model_route=self.runner.model,
+                                    runner_info=self.info)
+
+
 #: the harnesses a role's settings may name, each by what runs a role in it
 HARNESSES: dict[str, Callable[[WorkflowRunner, Role], RoleAgent]] = {
-    DEFAULT_HARNESS: NativeAgent, "pi": PiAgent}
+    DEFAULT_HARNESS: NativeAgent, "pi": PiAgent, "codex": CodexAgent}
 
 
 def check_harness(name: str) -> str:
@@ -171,15 +200,26 @@ def check_harness(name: str) -> str:
     return name
 
 
-def check_roles(settings: dict[str, RoleSettings]) -> None:
-    """Refuse settings that name a role, a harness or a skill there is not. An endpoint is
+def check_taken(role: str, harness: str, **given: str | None) -> None:
+    """Refuse a setting the role's harness does not read, rather than leave it unused."""
+    for key, value in given.items():
+        if value and key not in HARNESSES[harness].takes:
+            readers = [name for name, agent in HARNESSES.items() if key in agent.takes]
+            raise ConfigError(f"the {role}'s harness, {harness}, takes no {key} "
+                              f"({key} = {value!r}): set {key} only for {', '.join(readers)}")
+
+
+def check_roles(settings: dict[str, RoleSettings], runner: str = "") -> None:
+    """Refuse settings that name a role, a harness or a skill there is not, or a setting
+    the role's harness (``runner`` where given) does not read. An endpoint's name is
     checked where it is resolved."""
     skills = [name for name, _ in skill_catalogue()]
     for role, held in settings.items():
         if role not in ROLES:
             raise ConfigError(f"unknown role {role!r} in [roles]: choose from {', '.join(ROLES)}")
         try:
-            check_harness(held.harness)
+            harness = runner or check_harness(held.harness)
+            check_taken(role, harness, endpoint=held.endpoint, effort=held.effort)
         except ConfigError as exc:
             raise ConfigError(f"[roles.{role}] {exc}") from None
         if unknown := [name for name in held.skills or [] if name not in skills]:

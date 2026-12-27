@@ -382,6 +382,14 @@ def test_workflow_role_overrides_and_telemetry(
     ("", ["--runner", "cursor"], ("cursor", "native", "pi")),
     ('[roles.critic]\nendpoint = "absent"\n', [], ("absent", "lab")),
     ('[roles.lead]\nmodle = "m"\n', [], ("roles.lead.modle",)),
+    ('[roles.critic]\nharness = "codex"\nendpoint = "lab"\n', [],
+     ("critic", "codex", "endpoint", "lab", "native", "pi")),
+    ('[roles.critic]\nharness = "codex"\n', ["--critic-endpoint", "lab"],
+     ("critic", "codex", "endpoint", "lab")),
+    ('[roles.critic]\nendpoint = "lab"\n', ["--runner", "codex"],
+     ("critic", "codex", "endpoint", "lab")),
+    ('[roles.critic]\neffort = "high"\n', [], ("critic", "native", "effort", "high", "codex")),
+    ('[roles.critic]\nharness = "codex"\neffort = ""\n', [], ("roles.critic.effort",)),
 ])
 def test_unknown_role_settings_stop_before_a_study_or_a_model_call(
         monkeypatch, tmp_path, settings, args, named):
@@ -413,7 +421,7 @@ def test_a_further_harness_is_one_entry(monkeypatch, ws_ctx, tmp_path):
     asked = []
 
     class Other:
-        in_process, episodes = False, []
+        in_process, episodes, takes = False, [], frozenset()
 
         def __init__(self, conducted, role):
             self.model = getattr(conducted, role).model

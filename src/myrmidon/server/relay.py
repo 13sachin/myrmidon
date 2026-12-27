@@ -178,6 +178,7 @@ class AssignmentMeter:
         self._previous = 0
         self._size = 0
         self._measured = 0, 0  # the size and tokens of the last Responses input measured
+        self._calls_read = set()  # the call ids of the Responses input already read
         self._pending = {}
         self._upstreams: set[socket.socket] = set()
         content = [{"type": "text", "text": request.task}]
@@ -266,6 +267,7 @@ class AssignmentMeter:
             raise ValueError
         tools[:] = [{"type": "function", "strict": False, **t["function"]}
                     for t in request.tools]
+        self._turned_away(items[1:])
         images = [{"type": "input_image", "image_url": part["image_url"]["url"]}
                   for part in self.opening[1]["content"][1:]]
         items[0]["content"] = [task, *images]
@@ -278,6 +280,24 @@ class AssignmentMeter:
         call = self.hold(prompt, DEFAULT_OUTPUT, trace=self._trace(items, tools))
         self._size = size
         return call
+
+    def _turned_away(self, items: list) -> None:
+        """Note each new call of a tool the role is not given: its client answered it
+        without asking, and the next request carries the call."""
+        offered = {t["function"]["name"] for t in self.request.tools}
+        for item in items:
+            if item["type"] not in ("function_call", "custom_tool_call") or (
+                    item["call_id"] in self._calls_read):
+                continue
+            self._calls_read.add(item["call_id"])
+            if item["name"] in offered or self.request.channel is None:
+                continue
+            try:
+                arguments = (json.loads(item["arguments"]) if "arguments" in item
+                             else {"input": item["input"]})
+            except ValueError:
+                arguments = {}
+            self.request.channel.unavailable(item["name"], arguments)
 
     def hold(self, prompt: int, output: int, *, trace: dict | None = None) -> int | None:
         """Reserve the input bound and enforced output cap for one attempt."""

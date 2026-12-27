@@ -234,7 +234,7 @@ the project's `.myrmidon.toml` or the machine config:
 [roles.lead]
 model = "openai/study-model"
 endpoint = "research"          # a name from endpoints.toml, or "none"
-harness = "native"             # "native" (default) or "pi"
+harness = "native"             # "native" (default), "pi" or "codex"
 
 [roles.critic]
 model = "openai/review-model"
@@ -243,7 +243,18 @@ limits = { session_tokens = 200000, model_calls = 8 }
 ```
 
 A critic or operator that names no model or endpoint takes the lead's. A role
-that names no harness runs in `native`. With a lead model here, `workflow` needs
+that names no harness runs in `native`. A role in `codex` runs in the Codex CLI on
+the ChatGPT subscription ([Codex CLI](#other-clients) has the login and the release),
+so it takes no endpoint; `effort` sets its reasoning effort, one its model lists
+(default `medium`):
+
+```toml
+[roles.critic]
+harness = "codex"
+model = "gpt-6-luna"
+effort = "high"
+```
+ With a lead model here, `workflow` needs
 no `--model`. A table in the project file replaces the machine's table for the
 same role.
 
@@ -259,8 +270,9 @@ leave `session_tokens` room for them. The study's own ceilings hold for every ro
 A flag overrides the settings for that run. `--model` and `--endpoint` set the
 lead's, `--max-turns` its model calls, `--critic-model`, `--critic-endpoint`, `--operator-model` and
 `--operator-endpoint` the other roles', and `--runner` the harness of all three.
-An unknown role, harness, endpoint or skill stops the command before any model call and
-lists the names it could be.
+An unknown role, harness, endpoint or skill, or an endpoint or effort the role's
+harness does not take, stops the command before any model call and lists the names it
+could be.
 
 `myrmidon status --study STUDY` lists the agent of each role with its sessions and
 tokens, and the gaps: calls of a tool that does not exist or that the role is not

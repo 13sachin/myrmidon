@@ -239,6 +239,8 @@ def test_terminal_and_patch_calls_reach_nothing(ws_ctx, endpoint, external, tmp_
     outputs = [i for i in endpoint.requests[-1]["input"] if i["type"].endswith("_output")]
     assert len(outputs) == 3
     assert not work.observed
+    assert [(e["name"], e["gap"]["kind"]) for e in work.events("assignment_tool")] == [
+        (name, "unknown_tool") for name in ("exec_command", "shell", "apply_patch")]
     assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()
                       and ws_ctx.workspace.state_dir not in p.parents}
 
@@ -379,3 +381,53 @@ def test_another_codex_series_is_refused(monkeypatch, tmp_path, version):
     monkeypatch.setattr(codex, "_ask", lambda *args: f"codex-cli {version}\n")
     with pytest.raises(ConfigError):
         codex.Codex(MODEL, "medium")
+
+
+def test_a_role_set_to_codex_runs_in_it(monkeypatch, ws_ctx, tmp_path, endpoint):
+    from tests.unit.cli.test_agent import APPROVES, _scripted_run
+    from tests.unit.server.agent.test_workflow import _drafted
+    from typer.testing import CliRunner
+
+    from myrmidon.cli import app
+
+    made = []
+
+    class Scripted(codex.Codex):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append((self.model, self.effort))
+            self.argv = ["/usr/bin/python3", "-I", "-S", str(APP_SERVER), "normal"]
+            self.runtime = (APP_SERVER,)
+
+    monkeypatch.setattr(codex, "installed", lambda: (Path("/usr/bin/python3"), "0.178.0"))
+    monkeypatch.setattr(codex, "catalogue", lambda *args: {})
+    monkeypatch.setattr(codex, "Codex", Scripted)
+    # the only endpoint lacks its key: a role that resolved an endpoint would stop here
+    monkeypatch.setenv("MYRMIDON_ENDPOINTS", str(tmp_path / "endpoints.toml"))
+    monkeypatch.delenv("LAB_KEY", raising=False)
+    (tmp_path / "endpoints.toml").write_text(
+        '[endpoints.lab]\napi_base = "https://lab.invalid/v1"\nkey_env = "LAB_KEY"\n')
+
+    def answer(handler):
+        opening = next(i for i in endpoint.requests[-1]["input"] if i.get("role") == "developer")
+        review = opening["content"][0]["text"].startswith(
+            ("You are the pre-spend critic", "You are the post-analysis referee"))
+        return [said(APPROVES if review else "Prepared.")]
+
+    _drafted(ws_ctx, monkeypatch)
+    endpoint.replies += [answer] * 3
+    study = str(ws_ctx.workspace.root)
+    out = _scripted_run(
+        monkeypatch, tmp_path, ["--study", study], command=("workflow", "a question"),
+        settings=f'[roles.lead]\nharness = "codex"\n[roles.critic]\nharness = "codex"\n'
+                 f'model = "{MODEL}"\neffort = "high"\n')
+    assert out.exit_code == 0, out.output
+    assert made == [("fake", "medium"), (MODEL, "high")]
+    assert [r["model"] for r in endpoint.requests] == ["fake", MODEL, MODEL]
+    shown = CliRunner().invoke(app, ["status", "--study", study, "--json",
+                                     "--config", str(tmp_path / "c.toml")])
+    agents = {a["role"]: a for a in json.loads(shown.stdout)["agents"]}
+    assert {role: (a["harness"], a["model"], len(a["sessions"])) for role, a in agents.items()} \
+        == {"lead": ("codex", "fake", 1), "critic": ("codex", MODEL, 2)}
+    assert sum(a["prompt_tokens"] + a["completion_tokens"] for a in agents.values()) == sum(
+        u["total_tokens"] for u in endpoint.usage)

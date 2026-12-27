@@ -316,6 +316,8 @@ class RoleSettings(BaseModel, extra="forbid"):
     model: str | None = Field(default=None, min_length=1)
     endpoint: str | None = Field(default=None, min_length=1)
     harness: str = DEFAULT_HARNESS
+    #: the reasoning effort, for a harness that takes one, as its model lists them
+    effort: str | None = Field(default=None, min_length=1)
     #: the skills the role's ``skill_lookup`` lists and reads; unset, every one shipped
     skills: list[str] | None = None
     limits: RoleLimits = Field(default_factory=RoleLimits)
