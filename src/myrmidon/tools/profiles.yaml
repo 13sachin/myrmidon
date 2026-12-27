@@ -176,17 +176,36 @@ lead_analysis: &analysis
 # The revision of the report a referee asks for.
 lead_report: *analysis
 
-# Of a profile's tools, those a phase's work seldom calls: a session is given each one's
-# fields by name and type, and what they mean by one lookup (server/tool_session.py). The
-# tools a workflow adds to such a phase are given so too. The rest are given whole.
+# What a session is given of the tools it is offered (server/tool_session.py), by the lead's
+# phase or by a role with its phase. The tools its work turns on are given whole. The others are
+# given in outline, each field by name and type, or named: a name and a purpose. One lookup
+# returns the whole of either, and a call of any is read by its full parameters.
 outline:
   lead_setup:
-    - study_list
-    - study_attention
+    - decision_record
     - fetch_pdb
     - structure_select
     - ligand_parametrize
     - system_build
+    - lookup
+  lead_running:
+    - decision_record
+    - stage_prepare
+    - job_status
+    - protocol_write
+    - observable_measure
+    - script_run
+    - study_ledger
+  lead_analysis: &analysis_outline
+    - decision_record
+    - script_run
+    - study_ledger
+  lead_report: *analysis_outline
+
+named:
+  lead_setup:
+    - study_open
+    - study_ledger
     - protocol_preview
     - stage_prepare
     - stage_inspect
@@ -196,12 +215,12 @@ outline:
     - qm_region
     - snapshot_select
     - knowledge_search
-    - lookup
+    - file_write
     - file_check
     - script_run
+    - doctor
   lead_running:
-    - study_list
-    - study_attention
+    - study_open
     - protocol_preview
     - mandate_write
     - viz_open
@@ -210,10 +229,11 @@ outline:
     - snapshot_select
     - knowledge_search
     - lookup
+    - file_write
     - file_check
-  lead_analysis: &seldom
-    - study_list
-    - study_attention
+    - doctor
+  lead_analysis: &analysis_named
+    - study_open
     - protocol_preview
     - protocol_write
     - mandate_write
@@ -224,4 +244,16 @@ outline:
     - knowledge_search
     - lookup
     - file_check
-  lead_report: *seldom
+    - doctor
+  lead_report: *analysis_named
+  # nothing has run before spend
+  critic_pre_spend:
+    - stage_inspect
+    - knowledge_search
+    - lookup
+    - doctor
+  critic_post_analysis: &reading
+    - knowledge_search
+    - lookup
+    - doctor
+  operator_running: *reading

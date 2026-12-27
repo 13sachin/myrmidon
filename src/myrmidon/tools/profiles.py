@@ -28,8 +28,9 @@ OPERATOR_STAGE_FIELDS = {
 }
 
 
-#: the entry of profiles.yaml that lists, per profile, those of its tools given in outline
-OUTLINE = "outline"
+#: the entries of profiles.yaml that list, per session, those of its tools given in outline
+#: and those given by name alone
+OUTLINE, NAMED = "outline", "named"
 
 
 @cache
@@ -44,7 +45,7 @@ def profiles() -> dict[str, tuple[str, ...]]:
     # a phase of its own still replaces that phase's default in shown().
     names = {}
     for name, tools in data.items():
-        if name == OUTLINE:
+        if name in (OUTLINE, NAMED):
             continue
         if isinstance(tools, dict):
             held = workflow(tools["workflow"])
@@ -59,15 +60,17 @@ def profiles() -> dict[str, tuple[str, ...]]:
     return names
 
 
-def outlined(profile: str) -> frozenset[str]:
-    """Those of a profile's tools a session is given in outline: each field's name and
-    type, without what it means; none for a profile that lists none."""
+def brief(session: str, workflow: Workflow | None = None) -> tuple[frozenset, frozenset]:
+    """Of the tools a session is offered, those it is given in outline (each field's name and
+    type) and those it is given by name and purpose alone. ``session`` is a lead's phase
+    profile, or a role with its phase. The tools a workflow adds to a phase are in outline
+    for a study of that workflow, and named for any other."""
     data = _file()
-    listed = data.get(OUTLINE, {}).get(profile)
-    if listed is None:
-        return frozenset()
-    # what a workflow adds to a phase is that workflow's alone, so outlined for the others
-    return frozenset(listed) | frozenset(profiles()[profile]).difference(data[profile])
+    outlined, named = (frozenset(data[entry].get(session, ())) for entry in (OUTLINE, NAMED))
+    added = frozenset(profiles().get(session, ())).difference(data.get(session, ()))
+    if workflow and workflow.phase_tools is not None:
+        return outlined | added, named - added
+    return outlined - added, named | added
 
 
 def shown(profile: str, workflow: Workflow | None = None, *,

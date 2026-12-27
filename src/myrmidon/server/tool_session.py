@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections.abc import Collection
 from contextlib import contextmanager
 from copy import deepcopy
@@ -26,8 +27,8 @@ from myrmidon.tools import register_all
 from myrmidon.tools.profiles import (
     LEAD_PHASE,
     OPERATOR_STAGE_FIELDS,
+    brief,
     operator_refusal,
-    outlined,
     recovery_assignment,
     shown,
     tool_schemas,
@@ -41,6 +42,10 @@ SCHEMA_REMINDER = ('To see the schema already delivered in this assignment, call
                    'catalog_lookup with kind="schema" and the tool name as query.')
 #: what a tool given in outline states after its description
 OUTLINE_NOTE = ' Fields in outline; catalog_lookup(kind="schema", query="{name}") explains them.'
+#: what a tool given by name states after its purpose
+NAMED_NOTE = ' Fields: catalog_lookup(kind="schema").'
+#: the end of a description's first sentence, its purpose
+_SENTENCE = re.compile(r"(?<!e\.g\.)(?<!i\.e\.)(?<=[.!?])\s+")
 LAB_LEVEL_TOOLS = frozenset({"study_list", "study_attention", "study_create"})
 
 
@@ -162,9 +167,10 @@ def _outline(full: dict) -> dict:
             **({"required": full["required"]} if full.get("required") else {})}
 
 
-def _catalogue(offered: dict[str, dict], outlines: Collection[str] = ()) -> tuple[dict, ...]:
+def _catalogue(offered: dict[str, dict], outlines: Collection[str] = (),
+               named: Collection[str] = ()) -> tuple[dict, ...]:
     """Keep the original definitions separate from the runner's mutable copies. Those of
-    ``outlines`` are given in outline where that is shorter; a call is read by the full
+    ``outlines`` and ``named`` are given so where that is shorter; a call is read by the full
     parameters either way."""
     entries = []
     for name, function in sorted(offered.items()):
@@ -173,10 +179,14 @@ def _catalogue(offered: dict[str, dict], outlines: Collection[str] = ()) -> tupl
         parameters = _parameters(name, full) if "catalog_lookup" in offered else deepcopy(full)
         if name == "catalog_lookup":
             parameters["properties"]["kind"]["enum"].append("schema")
-        elif name in outlines and "catalog_lookup" in offered:
-            short, note = _outline(full), OUTLINE_NOTE.format(name=name)
-            if len(json.dumps(short)) + len(note) < len(json.dumps(parameters)):
-                parameters, description = short, description + note
+        elif "catalog_lookup" in offered and (name in named or name in outlines):
+            if name in named:
+                short = {"type": "object", "properties": {}}
+                said = _SENTENCE.split(description, maxsplit=1)[0] + NAMED_NOTE
+            else:
+                short, said = _outline(full), description + OUTLINE_NOTE.format(name=name)
+            if len(json.dumps(short)) + len(said) < len(json.dumps(parameters)) + len(description):
+                parameters, description = short, said
         entries.append({"type": "function", "function": {
             **function, "description": description, "parameters": parameters}})
     return tuple(entries)
@@ -254,9 +264,8 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     watch = ((request.assigned_job, request.watch_event["event_id"])
              if request.watch_event else None)
     tools = tool_schemas(REGISTRY, ctx.engines, profile, blinded=ctx.blinded)
-    outlines: Collection[str] = ()
+    owner = None
     if request.role == "lead":
-        outlines = outlined(LEAD_PHASE + request.phase)
         pinned = pinned_spec(ctx.workspace)
         owner = workflow(pinned[1].design.kind) if pinned else None
         names = shown(LEAD_PHASE + request.phase, owner)
@@ -264,6 +273,8 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     refused = _unconditional_refusals(request)
     offered = {s["function"]["name"]: s["function"] for s in tools
                if s["function"]["name"] not in refused}
+
+    outlines, named = brief(f"{request.role}_{request.phase}", owner)
 
     gaps = _Gaps(request, offered)
     dispatch = RLock()
@@ -415,7 +426,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
                       skills=role_skills(config, request.role))
     channel = Channel()
     try:
-        yield replace(request, tools=_catalogue(offered, outlines), channel=channel,
+        yield replace(request, tools=_catalogue(offered, outlines, named), channel=channel,
                       result_limits=request.result_limits or {"page_chars": session.page_chars})
     finally:
         revoked.set()

@@ -389,7 +389,22 @@ def test_a_tool_in_outline_states_every_field_a_call_may_give(ctx):
             assert value is None or Draft202012Validator(brief["properties"][k]).is_valid(value)
     # without the lookup that explains them, no tool is given in outline
     alone = {"system_build": offered["system_build"]}
-    assert _catalogue(alone, alone) == _catalogue(alone)
+    assert _catalogue(alone, alone) == _catalogue(alone, (), alone) == _catalogue(alone)
+
+
+def test_a_tool_given_by_name_is_found_by_one_lookup_and_called_as_before(ws_ctx):
+    with tool_session(ws_ctx, task(ws_ctx, "lead"), Event()) as request:
+        call = request.channel.call
+        tools = {s["function"]["name"]: s["function"] for s in request.tools}
+        assert tools["study_ledger"]["parameters"] == {"type": "object", "properties": {}}
+        found = call("catalog_lookup", {"kind": "schema", "query": "study_ledger"}).tool_schema
+        assert found == {"name": "study_ledger",
+                         "description": REGISTRY.get("study_ledger").description,
+                         "parameters": REGISTRY.params_model("study_ledger").model_json_schema()}
+        assert call("study_ledger", {"what": "runs"}).ok
+        unread = call("file_write", {"file": "a.txt"})
+        assert unread.failure == "invalid_params" and unread.tool_schema["name"] == "file_write"
+        assert call("stage_run", {"stage": "relax"}).error.code == "ASSIGNMENT_SCOPE"
 
 
 @pytest.mark.parametrize("profile", [ALL, *profiles()])
@@ -471,8 +486,6 @@ def test_schema_lookup_describes_only_offered_tools_and_cannot_act(ws_ctx):
         call = request.channel.call
         tools = {s["function"]["name"]: s["function"] for s in request.tools}
         assert "schema" in tools["catalog_lookup"]["parameters"]["properties"]["kind"]["enum"]
-        assert tools["decision_record"]["parameters"] == (
-            REGISTRY.params_model("decision_record").model_json_schema())
         stages = tools["protocol_write"]["parameters"]["properties"]["stages"]
         assert stages["anyOf"][0] == {"type": "array"}
         assert stages["description"].endswith(
