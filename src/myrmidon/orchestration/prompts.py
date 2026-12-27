@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
@@ -42,10 +43,12 @@ def default_system_prompt() -> str:
     return f"{LOOP_PREAMBLE}\n{guidance}\n"
 
 
-def workflow_system_prompt() -> str:
-    """Orient the lead to the study and its tools."""
-    orientation = (_GUIDANCE / "orientation.md").read_text().strip()
-    return f"{default_system_prompt()}\n{orientation}\n"
+def role_instructions(role: str) -> str:
+    """What a conducted role is told at the start of its session, on every harness: the
+    laboratory and how work flows in it, then the role's own part."""
+    text = (_GUIDANCE / "orientation.md").read_text()
+    parts = dict(re.findall(r"^# (\w+)\n+(.*?)(?=^# |\Z)", text, re.M | re.S))
+    return f"{parts['Laboratory'].strip()}\n\n{parts[role.capitalize()].strip()}\n"
 
 
 #: the image media types a request carries, each with the bytes a file of it starts with: a

@@ -471,7 +471,9 @@ provider counted them, and `held_tokens` reserved for calls whose count never ca
 `gaps` has one row per role, tool and code: `role`, `attempted` (the tool), `kind`,
 `code`, `reason`, `arguments` (names only), `count` and `event`.
 
-For each offered tool, the first invalid call or explicit schema lookup in an
+A lead's phase gives the tools listed for it under `outline` in `tools/profiles.yaml`
+by each field's name and type. Their calls are read by the full parameters as any
+other's. For each offered tool, the first invalid call or explicit schema lookup in an
 assignment returns the full `tool_schema`. Later invalid calls keep their own
 diagnostics and a reminder in `error.hint`. Each explicit
 `catalog_lookup(kind="schema", query="<tool name>")` returns the schema again.

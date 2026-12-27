@@ -36,6 +36,9 @@ from myrmidon.core.workspace import (
     MANDATE_FILE,
     PROTOCOL_FILE,
     STATE_DIRNAME,
+    STUDY_RECORDS,
+    STUDY_VIEWS,
+    WORKSPACE_DIRNAME,
     Workspace,
     of_project,
 )
@@ -912,16 +915,52 @@ def _names(items) -> str:
     return ", ".join(items) or "none"
 
 
+#: the most files of a study without a protocol that a request names
+SUPPLIED_FILES = 20
+
+
+def _supplied(ctx) -> str:
+    """The study's files a session may read, by path from the study, a directory within a
+    directory as its name; the harness's own records are left out."""
+    root, policy = ctx.workspace.root, SessionPolicy.of(ctx)
+    own = {*STUDY_RECORDS, *STUDY_VIEWS, WORKSPACE_DIRNAME}
+    found = []
+    for path in sorted([*root.glob("*"), *root.glob("*/*")]):
+        inside = path.relative_to(root)
+        if inside.parts[0] in own or any(part.startswith(".") for part in inside.parts):
+            continue
+        if path.is_dir():
+            if len(inside.parts) == 2:
+                found.append(f"{inside}/")
+            continue
+        try:
+            policy.artifact(str(inside))
+        except Refused:
+            continue  # a sealed file is not named either
+        found.append(str(inside))
+    left = len(found) - SUPPLIED_FILES
+    return (", ".join(found[:SUPPLIED_FILES])
+            + (f" and {left} more (file_read lists a directory)" if left > 0 else "")
+            or "none (file_read lists the project directory)")
+
+
 def situation(ctx, purpose: str) -> str:
     """A short block of the study's recorded state, for the head of a request to a session
     that carries the study on: the stages collected and pending, the deliverables measured
     and owed, the findings open, the report and its path, the spend against the ceiling,
     whether the data is simulated, and ``purpose``, what this request is for. Read from the
-    board, so it states what ``study_status`` states."""
+    board, so it states what ``study_status`` states. A study without a protocol has none of
+    these: the files it was given are named instead."""
     from myrmidon.core.studies import studies_dir
 
     if ctx.workspace is None:
         return f"SITUATION: no study is open yet.\nThis request is for: {purpose}\n\n"
+    if not (ctx.workspace.root / PROTOCOL_FILE).exists():
+        return "\n".join([
+            "SITUATION (recorded state of the study)",
+            "- nothing is proposed yet: the study has no protocol",
+            f"- files in the study: {_supplied(ctx)}",
+            f"This request is for: {purpose}", "", ""])
     board = study_board(ctx, studies_dir(ctx))
     ex, ev, spend = board.execution, board.evidence, board.spend
     found = [f"{f['id']} on {f['stage']}" for f in board.open_findings]

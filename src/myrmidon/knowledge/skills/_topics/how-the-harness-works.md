@@ -89,10 +89,10 @@ over them states that no chemistry is concluded.
 
 ## Limits of a session
 
-A session has a token and a turn budget. One that spends it stops with its work recorded; the
-harness then drafts the report from what exists and sends it to the referee. A workflow run
-again with `--resume` carries the same study on from where it stopped: collected stages are not
-run again.
+A session has a token and a turn budget. One that spends it stops with its work recorded, and a
+new session goes on from the study's record. After three in a row the study waits for the
+researcher. A workflow run again with `--resume` carries the same study on from where it
+stopped: collected stages are not run again.
 
 ## Guidance
 

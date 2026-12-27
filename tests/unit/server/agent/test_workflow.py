@@ -42,7 +42,7 @@ from myrmidon.orchestration.conductor import (
     previous_session,
     review_section,
 )
-from myrmidon.orchestration.prompts import workflow_system_prompt
+from myrmidon.orchestration.prompts import role_instructions
 from myrmidon.orchestration.report import (
     RECORD_SECTIONS,
     report_for_request,
@@ -1027,7 +1027,7 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     restarted = [e["replace"] for e in events if e["kind"] == "resumed" and "replace" in e]
     opened = [messages for messages in sent if len(messages) == 2]
     assert sessions[:2] == ["analysis", "report"], sessions
-    assert restarted == [[{"role": "system", "content": workflow_system_prompt()}]] * len(
+    assert restarted == [[{"role": "system", "content": role_instructions("lead")}]] * len(
         sessions)
     assert len(opened) == len(sent) - 1 == len(sessions)
     sizes = [(e["n_tools"], e["schema_chars"]) for e in events if e["kind"] == "tools"]

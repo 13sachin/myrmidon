@@ -28,8 +28,8 @@ OPERATOR_STAGE_FIELDS = {
 }
 
 
-#: the entry of profiles.yaml that lists, per profile, those of its tools sent by name
-BY_NAME = "by_name"
+#: the entry of profiles.yaml that lists, per profile, those of its tools given in outline
+OUTLINE = "outline"
 
 
 @cache
@@ -44,7 +44,7 @@ def profiles() -> dict[str, tuple[str, ...]]:
     # a phase of its own still replaces that phase's default in shown().
     names = {}
     for name, tools in data.items():
-        if name == BY_NAME:
+        if name == OUTLINE:
             continue
         if isinstance(tools, dict):
             held = workflow(tools["workflow"])
@@ -59,15 +59,15 @@ def profiles() -> dict[str, tuple[str, ...]]:
     return names
 
 
-def by_name(profile: str) -> frozenset[str]:
-    """Those of a profile's tools a session is sent as name and description, without their
-    parameters, until it first calls them; none for a profile that lists none."""
+def outlined(profile: str) -> frozenset[str]:
+    """Those of a profile's tools a session is given in outline: each field's name and
+    type, without what it means; none for a profile that lists none."""
     data = _file()
-    brief = data.get(BY_NAME, {}).get(profile)
-    if brief is None:
+    listed = data.get(OUTLINE, {}).get(profile)
+    if listed is None:
         return frozenset()
-    # Writing phases introduce additional workflow tools by name, too.
-    return frozenset(brief) | frozenset(profiles()[profile]).difference(data[profile])
+    # what a workflow adds to a phase is that workflow's alone, so outlined for the others
+    return frozenset(listed) | frozenset(profiles()[profile]).difference(data[profile])
 
 
 def shown(profile: str, workflow: Workflow | None = None, *,

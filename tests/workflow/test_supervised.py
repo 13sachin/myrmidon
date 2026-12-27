@@ -642,7 +642,7 @@ def test_pi_cannot_use_builtin_tools_or_bypass_the_assignment(ws_ctx, model, mon
 
 @requires_pi
 def test_pi_changes_only_the_model_and_holds_the_full_window(ws_ctx, model, monkeypatch):
-    from myrmidon.orchestration.conductor import workflow_system_prompt
+    from myrmidon.orchestration.conductor import role_instructions
     from myrmidon.orchestration.roles import Attachment
     from myrmidon.server.agent.workflow import WorkflowRunner
     from myrmidon.server.endpoints import Endpoint
@@ -659,7 +659,7 @@ def test_pi_changes_only_the_model_and_holds_the_full_window(ws_ctx, model, monk
     def invoke(name, budget):
         workflow = WorkflowRunner(name, ws_ctx, transcript_dir=directory, endpoint="local",
                                   harnesses={"critic": "pi"})
-        work = assignment(ws_ctx, "critic", "post_analysis", workflow_system_prompt(),
+        work = assignment(ws_ctx, "critic", "post_analysis", role_instructions("lead"),
                           "Review this.\n", session_tokens=budget, study_tokens=100000,
                           model_calls=1, attachments=(figure,))
         return workflow._assign(work)

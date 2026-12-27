@@ -490,3 +490,25 @@ def test_a_proposal_goes_on_in_a_new_session_after_a_session_limit(study, tmp_pa
             assert after.handoff and "protocol_write" in after.handoff
             assert after.task.endswith(before.task.removeprefix(before.handoff).split("\n\n")[-1])
     assert submissions == [] and not mandate.approvals(ctx.workspace)
+
+
+def test_a_proposal_without_a_guided_design_is_revised_with_the_designs_in_view(study, tmp_path):
+    from myrmidon.orchestration.conductor import conduct
+
+    ctx, files, _ = study
+    written = proposal(files, 500)
+    design = written.pop("workflow")
+    asked = []
+
+    class Asked(ScriptedRunner):
+        def run(self, request, cancel):
+            asked.append(request.task)
+            return super().run(request, cancel)
+
+    runner = Asked([([("protocol_write", written)], "Done."),
+                    ([("protocol_write", {"workflow": design}), ("mandate_write", {
+                        "question": QUESTION, "ceiling_core_h": 10.0})], "Done."),
+                    ([], verdict("approve"))], tmp_path, ctx.workspace.root)
+    assert conduct(ctx, QUESTION, runner=runner).awaits_approval
+    for task in asked[:2]:  # the installed kind with the fields of its design
+        assert re.search(r"- toy: .*minimise, relax", task) and QUESTION in task

@@ -316,6 +316,29 @@ def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_b
     assert board.model_dump(include=set(type(card).model_fields)) == card.model_dump()
 
 
+def test_a_study_without_a_protocol_is_situated_by_the_files_it_was_given(tmp_path, project):
+    from myrmidon.orchestration.lab import SUPPLIED_FILES, situation
+
+    root = tmp_path / "studies"
+    ws = planted_study(root, "new", origin=project, mandate="none")
+    given = ws.root / "input"
+    (given / "field.ff").mkdir(parents=True)
+    for path in (given / "conf.gro", given / "field.ff/atoms.itp", ws.root / "sealed.txt"):
+        path.write_text("supplied\n")
+    ws.restrict_access(("sealed.txt",), blinded=False)
+    _, ctx = _board(ws, root)
+
+    def files():
+        block = situation(ctx, "propose").splitlines()
+        return next(line for line in block if line.startswith("- files")).split(": ", 1)[1]
+
+    # neither the harness's records nor a sealed file's name
+    assert files() == "input/conf.gro, input/field.ff/"
+    for n in range(SUPPLIED_FILES):
+        (given / f"pose-{n:02}.sdf").write_text("supplied\n")
+    assert len(files().split(", ")) == SUPPLIED_FILES and " and 2 more" in files()
+
+
 def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, project,
                                                                       no_backend):
     from myrmidon.core.validation import Theirs

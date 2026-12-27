@@ -67,7 +67,6 @@ from myrmidon.server.tool_session import PERSON_ACTIONS, PERSON_ONLY
 from myrmidon.tools.profiles import (
     LEAD_PHASE,
     OPERATOR_STAGE_FIELDS,
-    by_name,
     lead_phases,
     operator_refusal,
     phases_showing,
@@ -291,40 +290,6 @@ class Episode(BaseModel):
     wall_s: float = 0.0  # from the first model call to the answer, or the stop
 
 
-#: what a tool sent by name states after its description
-BY_NAME_NOTE = (" Listed by name: its parameters are not shown yet. A call with arguments "
-                "is read by them as any call: one they accept runs. One they do not "
-                "accept, and a call with no argument, run nothing and are answered with "
-                "the fields they take.")
-
-
-def named(schema: dict) -> dict:
-    """A tool definition as sent by name: its name and description, saying so, with a
-    parameter object that states no field."""
-    fn = schema["function"]
-    return {"type": "function",
-            "function": {"name": fn["name"], "description": fn["description"] + BY_NAME_NOTE,
-                         "parameters": {"type": "object", "additionalProperties": True}}}
-
-
-def fields_of(schema: dict) -> dict:
-    """What a tool definition's parameters take, in brief: each field's type and the
-    fields a call must give."""
-    params = schema["function"]["parameters"]
-
-    def kind(field: dict) -> str:
-        if "type" in field:
-            return str(field["type"])
-        options = field.get("anyOf") or field.get("oneOf") or [field]
-        return " or ".join(dict.fromkeys(
-            str(o.get("type") or o.get("$ref", "").rsplit("/", 1)[-1] or "any")
-            for o in options))
-
-    return {"fields": {name: kind(field)
-                       for name, field in params.get("properties", {}).items()},
-            "required": list(params.get("required", ()))}
-
-
 def _dump_message(msg) -> dict:
     # reasoning is recorded with the response (`model_call`), never sent back
     return msg.model_dump(exclude_none=True, exclude={"reasoning"})
@@ -440,12 +405,6 @@ class AgentLoop:
         self._schemas: list[dict] | None = None
         # the session's schema set, built once a session (``_all_tools``)
         self._offered: list[dict] | None = None
-        # the tools of it sent by name -> each one's whole definition, those of them the
-        # model's latest reply called, and the calls of them whose arguments the
-        # parameters did not accept: answered with the fields, which stay whole
-        self._whole: dict[str, dict] = {}
-        self._asked: set[str] = set()
-        self._answered_fields: set[str] = set()
         # a tool schema the first turn of a session is offered alone, with a call required
         # (session.build_loop gives the skill choice); skipped when the session's tools do
         # not include it, and on a resumed session, which made its choice already
@@ -600,41 +559,17 @@ class AgentLoop:
     def _all_tools(self) -> list[dict]:
         """The profile's tool schemas, those of the session's phase where it has one, built
         once a session: every request that offers them carries the same set unchanged, and
-        the transcript records it once. The tools the phase's profile sends by name
-        (``by_name``) are in it as ``named`` until the session calls them. Such a call is
-        read by the tool's parameters and run as any call, but for one with no argument,
-        which runs nothing; the set then changes once, to
-        that tool's whole definition in the same place (``_send_whole``)."""
+        the transcript records it once."""
         if self._offered is None:
             offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile,
                                    blinded=self.ctx.blinded)
-            self._whole, self._asked = {}, set()
             if self.phase is not None:
                 pinned = pinned_spec(self.ctx.workspace)
                 self._workflow = workflow(pinned[1].design.kind) if pinned else None
                 names = shown(LEAD_PHASE + self.phase, self._workflow)
                 offered = [s for s in offered if s["function"]["name"] in names]
-                called = {call["function"]["name"] for m in self.messages
-                          for call in m.get("tool_calls") or ()}
-                brief_names = by_name(LEAD_PHASE + self.phase) - called
-                self._whole = {s["function"]["name"]: s for s in offered
-                               if s["function"]["name"] in brief_names}
-                offered = [named(s) if s["function"]["name"] in self._whole else s
-                           for s in offered]
             self._offered = offered
         return self._offered
-
-    def _send_whole(self) -> None:
-        """The tools sent by name that the latest reply called are sent whole from the next
-        request on, each in its place in the set; the transcript records the change."""
-        if not self._asked:
-            return
-        for i, schema in enumerate(self._offered):
-            if schema["function"]["name"] in self._asked:
-                self._offered[i] = self._whole.pop(schema["function"]["name"])
-        self.transcript.emit("tools", n_tools=len(self._offered), whole=sorted(self._asked),
-                             schema_chars=len(json.dumps(self._offered, sort_keys=True)))
-        self._asked = set()
 
     def _reads(self, name: str | None) -> bool:
         """Whether ``name`` is a registered tool that finds or reads and changes nothing."""
@@ -1059,13 +994,12 @@ class AgentLoop:
                     finally:
                         if lock:
                             lock.close()
-                    if name not in HELD_WHOLE and tc.id not in self._answered_fields:
+                    if name not in HELD_WHOLE:
                         self._briefs[len(messages)] = (
                             self._replies, brief(result_text, self._reads(name)))
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                     )
-                self._send_whole()
                 transcript.emit("turn", **turn_record,
                                 tools_s=round(time.monotonic() - tools_started, 3))
                 if self._waiting_on:
@@ -1140,18 +1074,6 @@ class AgentLoop:
                 obs = failed("JOB_CANCEL_REFUSED", "A stop was already requested in this turn.",
                              f'Call job_status(job_id="{job_id}", wait_seconds=0) for the outcome.',
                              job_id=job_id, state=state.value, cancellation_status="refused")
-            elif name in self._whole and not args:
-                # a call with no argument, made without the parameters in view, is
-                # answered with them whether or not they accept it: nothing runs unseen
-                self._asked.add(name)
-                self._answered_fields.add(call_id)
-                obs = failed(
-                    "INVALID_PARAMS",
-                    f"{name} was called with no argument while it was listed by name: "
-                    "nothing ran. `parameters` states the fields it takes; each later "
-                    "request that offers tools states them in full.",
-                    failure="invalid_params", record=False,
-                    parameters=fields_of(self._whole[name]))
             elif held is not None and not args.get("again"):
                 obs = Observation(
                     ok=True, record=False, held_at_model_call=held[0], sha256=held[1],
@@ -1161,18 +1083,6 @@ class AgentLoop:
                 self._watch_decided |= binding is not None
                 obs = (self._channel.call(name, args) if self._channel
                        else self.registry.call(name, ctx, args))
-                if name in self._whole:
-                    self._asked.add(name)
-                    if obs.failure == "invalid_params":
-                        # the call was made without the parameters in view: it is
-                        # answered with them, and that answer is never sent in brief
-                        self._answered_fields.add(call_id)
-                        obs.parameters = fields_of(self._whole[name])
-                        obs.summary = (
-                            f"{name} ran nothing: it was listed by name and its parameters "
-                            "do not accept these arguments. `parameters` states the fields "
-                            "they take; each later request that offers tools states them "
-                            f"in full. {obs.summary}")
                 if key is not None and obs.ok:
                     self._held[key] = (self._calls, getattr(obs, "sha256", None))
         except Exception as exc:  # the registry's own failure is the model's to hear about,

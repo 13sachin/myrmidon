@@ -176,12 +176,41 @@ lead_analysis: &analysis
 # The revision of the report a referee asks for.
 lead_report: *analysis
 
-# Of a profile's tools, those a session is sent as name and description alone. A call to
-# one is read by its parameters as any call (one with no argument runs nothing and is
-# answered with them), and the requests after it carry them. The
-# tools here are those the phase's work seldom calls; the setup and the walk send each
-# of them whole.
-by_name:
+# Of a profile's tools, those a phase's work seldom calls: a session is given each one's
+# fields by name and type, and what they mean by one lookup (server/tool_session.py). The
+# tools a workflow adds to such a phase are given so too. The rest are given whole.
+outline:
+  lead_setup:
+    - study_list
+    - study_attention
+    - fetch_pdb
+    - structure_select
+    - ligand_parametrize
+    - system_build
+    - protocol_preview
+    - stage_prepare
+    - stage_inspect
+    - observable_measure
+    - viz_open
+    - viz_command
+    - qm_region
+    - snapshot_select
+    - knowledge_search
+    - lookup
+    - file_check
+    - script_run
+  lead_running:
+    - study_list
+    - study_attention
+    - protocol_preview
+    - mandate_write
+    - viz_open
+    - viz_command
+    - qm_region
+    - snapshot_select
+    - knowledge_search
+    - lookup
+    - file_check
   lead_analysis: &seldom
     - study_list
     - study_attention
@@ -192,4 +221,7 @@ by_name:
     - viz_command
     - qm_region
     - snapshot_select
+    - knowledge_search
+    - lookup
+    - file_check
   lead_report: *seldom

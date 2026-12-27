@@ -43,6 +43,7 @@ from myrmidon.core.manifest import (
 )
 from myrmidon.core.observable import AtomEndpoint, Observable, StateRef
 from myrmidon.core.study_spec import workflow as workflow_of
+from myrmidon.core.study_spec import workflow_entries
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import WorkspaceError
 from myrmidon.text import YAML_LOADER
@@ -531,8 +532,9 @@ class WorkflowSection(_Strict):
     def _owned(self) -> WorkflowSection:
         held = workflow_of(self.kind)
         if held is None or held.design is None:
+            kinds = [k for k in workflow_entries() if workflow_of(k).design is not None]
             raise ValueError(f"workflow: no workflow of kind {self.kind!r} states a "
-                             "protocol design")
+                             f"protocol design; the kinds are {', '.join(kinds) or 'none'}")
         self.design = held.design.validate_python(self.design)
         return self
 

@@ -12,7 +12,7 @@ import myrmidon
 from myrmidon.config import MyrmidonConfig
 from myrmidon.core.study_spec import workflow, workflows
 from myrmidon.engines.discovery import EngineInfo
-from myrmidon.tools.profiles import by_name, exposed, profiles, shown
+from myrmidon.tools.profiles import exposed, outlined, profiles, shown
 
 SRC = Path(myrmidon.__file__).parent
 
@@ -37,8 +37,8 @@ def test_every_tool_a_profile_names_is_registered(registry):
     registered = {s.name for s in registry.specs()}
     for sets in [profiles(), *(w.phase_tools or {} for w in workflows())]:
         assert {t for tools in sets.values() for t in tools} <= registered
-    # a tool a profile sends by name is one of the profile's
-    assert [(p, t) for p, tools in profiles().items() for t in by_name(p) - set(tools)] == []
+    # a tool a profile gives in outline is one of the profile's
+    assert [(p, t) for p, tools in profiles().items() for t in outlined(p) - set(tools)] == []
 
 
 # The text a model reads names only tools it is shown (a person's command line in cli/ is
@@ -131,43 +131,44 @@ def test_the_critic_profile_reads_a_study_and_changes_nothing(registry):
     assert unshown.findall(PRE_SPEND_CRITIC_PROMPT + POST_ANALYSIS_REFEREE_PROMPT) == []
 
 
-def test_the_orientation_a_lead_is_given_is_short_and_names_tools_the_lead_is_shown(registry):
+@pytest.mark.parametrize("role,profile", [("lead", "study"), ("operator", "operator")])
+def test_a_role_is_told_in_short_of_tools_it_is_shown_alone(registry, role, profile):
     from myrmidon.knowledge.docs import topics
+    from myrmidon.orchestration.prompts import role_instructions
 
-    text = (SRC / "server" / "orientation.md").read_text()
-    rows = [line.split("|")[-2] for line in text.splitlines() if line.startswith("| ")][2:]
-    named = [re.search(r"`(\w+)", cell).group(1) for cell in rows]
-    topic = re.search(r"topic=([\w-]+)", text).group(1)
-    assert (len(text.splitlines()) <= 60, [t for t in named if t not in shown("study")],
-            topic in topics()) == (True, [], True)
+    text = role_instructions(role)
+    offered = shown(profile) | (shown("critic") if role == "operator" else set())
+    unshown = {s.name for s in registry.specs()} - offered
+    assert (len(text.splitlines()) <= 90, unshown & set(re.findall(r"\w+", text)),
+            set(re.findall(r"topic=([\w-]+)", text)) <= set(topics())) == (True, set(), True)
 
 
-# (a tool, its default and QM/MM phases, its placement phases, the phases that send it
-# by name): a force-matching study assembles, fits and freezes once its approved
+# (a tool, its default and QM/MM phases, its placement phases, the phases that give it in
+# outline): a force-matching study assembles, fits and freezes once its approved
 # reference has run, at a check or in the analysis; a QM region is read again, and a locked
 # length revised by a mandate revision, at a check; the lab's listings serve every phase.
-# The analysis and the revision of its report seldom call a tool of the setup or the walk,
-# and send those by name.
+# A phase gives in outline the tools its work seldom calls: the proposal writes the protocol
+# and the mandate, the analysis measures and reports.
 EVERY = {"setup", "running", "analysis", "report"}
 WRITING = {"analysis", "report"}
 
 
-@pytest.mark.parametrize(("tool", "phases", "placement", "named"), [
-    ("force_matching_dataset", EVERY, set(), WRITING),
-    ("force_matching_fit", EVERY, set(), WRITING),
-    ("force_matching_evaluate", EVERY, set(), WRITING),
-    ("snapshot_select", EVERY, EVERY, WRITING),
-    ("qm_region", EVERY, set(), WRITING),
-    ("mandate_write", EVERY, EVERY, WRITING),
+@pytest.mark.parametrize(("tool", "phases", "placement", "brief"), [
+    ("force_matching_dataset", EVERY, set(), EVERY),
+    ("force_matching_fit", EVERY, set(), EVERY),
+    ("force_matching_evaluate", EVERY, set(), EVERY),
+    ("snapshot_select", EVERY, EVERY, EVERY),
+    ("qm_region", EVERY, set(), EVERY),
+    ("mandate_write", EVERY, EVERY, EVERY - {"setup"}),
     ("protocol_write", EVERY, EVERY, WRITING),
-    ("study_attention", EVERY, EVERY, WRITING),
-    ("study_list", EVERY, EVERY, WRITING),
-    ("observable_measure", EVERY, EVERY, set()),
+    ("study_attention", EVERY, EVERY, EVERY),
+    ("study_list", EVERY, EVERY, EVERY),
+    ("observable_measure", EVERY, EVERY, {"setup"}),
     ("study_report", WRITING, WRITING, set()),
     ("stage_run", {"running"}, {"running"}, set()),
 ])
 def test_each_phase_of_the_lead_offers_the_tools_its_skills_use_there(
-        registry, tool, phases, placement, named):
+        registry, tool, phases, placement, brief):
     from myrmidon.tools.profiles import LEAD_PHASE, lead_phases, phases_showing
 
     assert lead_phases() == ["setup", "running", "analysis", "report"]
@@ -176,7 +177,7 @@ def test_each_phase_of_the_lead_offers_the_tools_its_skills_use_there(
     assert (tool in shown("qmmm")) == bool(phases)
     assert set(phases_showing(tool, workflow("force_matching"))) == phases
     assert set(phases_showing(tool, workflow("ligand_placement"))) == placement
-    assert {p for p in lead_phases() if tool in by_name(LEAD_PHASE + p)} == named
+    assert {p for p in lead_phases() if tool in outlined(LEAD_PHASE + p)} == brief
 
 
 @pytest.mark.parametrize("kind,omitted", [

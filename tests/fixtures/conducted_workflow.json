@@ -4,7 +4,7 @@
       "role": "lead",
       "phase": "setup",
       "round": 0,
-      "opening_sha256": "79085d8f04c39772682d07e6eb7797bf9656323b22c63d79b1bd6c791bded4de",
+      "opening_sha256": "89f40497273499c0f8ab7855934792056509e514e2df4e069892821be182f883",
       "tools": [
         "catalog_lookup",
         "decision_record",
@@ -47,7 +47,7 @@
       "role": "critic",
       "phase": "pre_spend",
       "round": 0,
-      "opening_sha256": "191a80c34f9e2cea1eb1e8121005564dd86bcc3eb4baf7a116ebad258da09284",
+      "opening_sha256": "5e487f5c1bbfbf4af6f8ceb2c819c343ed783a893726d5648fc9f226c307f83b",
       "tools": [
         "catalog_lookup",
         "doctor",
@@ -82,7 +82,7 @@
       "role": "lead",
       "phase": "setup",
       "round": 1,
-      "opening_sha256": "1ca78bcfa9a080f2b114a16768d5f4e50ab177251c2e16a754962ebda017cf9c",
+      "opening_sha256": "360339ef3bf93d4550b129595738bc93e71676d9089bf7cab168bfe5e318d851",
       "tools": [
         "catalog_lookup",
         "decision_record",
@@ -153,7 +153,7 @@
       "role": "critic",
       "phase": "pre_spend",
       "round": 1,
-      "opening_sha256": "89012e1adaf76f856864cca5abf32b9c5a1401962603f0fcbcd1544cdd4a3f38",
+      "opening_sha256": "141b5c0a4c8487026604c1722ff25f3506242f30c158cc028d768fbf6941dccd",
       "tools": [
         "catalog_lookup",
         "doctor",
@@ -188,7 +188,7 @@
       "role": "lead",
       "phase": "analysis",
       "round": 0,
-      "opening_sha256": "67084e301da341c080a88a66b227066c823f597c36d16bef9bfd2c162d35c28f",
+      "opening_sha256": "360a962248d6b67e81dfe15ac7e92ac4366af69e97de5c723bba330940e613dc",
       "tools": [
         "catalog_lookup",
         "decision_record",
@@ -251,7 +251,7 @@
       "role": "critic",
       "phase": "post_analysis",
       "round": 0,
-      "opening_sha256": "b362fb85142014e573588a1ff27d79b5df9865134348c4fccb6ec31b4ef2c538",
+      "opening_sha256": "1ad4a7cdf6d340d999769173cc8e39ab92080f3c3c82e7bf4384c2681ef0bff1",
       "tools": [
         "catalog_lookup",
         "doctor",

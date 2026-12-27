@@ -25,7 +25,7 @@ from myrmidon.core import mandate as mandates
 from myrmidon.core.observation import JobState
 from myrmidon.core.simulation import CriteriaSet, read_protocol
 from myrmidon.core.studies import record_decision
-from myrmidon.core.study_spec import read_spec, scientific_digest
+from myrmidon.core.study_spec import read_spec, scientific_digest, workflow, workflow_entries
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.workspace import INBOX_FILENAME, PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
@@ -51,9 +51,8 @@ from myrmidon.orchestration.lab import (
 )
 from myrmidon.orchestration.mandate import write_mandate
 from myrmidon.orchestration.prompts import (
-    default_system_prompt,
     read_attachment,
-    workflow_system_prompt,
+    role_instructions,
 )
 from myrmidon.orchestration.protocol import write_study_protocol
 from myrmidon.orchestration.report import (
@@ -179,7 +178,8 @@ _CRITIC = """\
 You are the {role} of a simulation study: an independent, adversarial reviewer in a \
 session of your own. {stands} Your tools read the study and change nothing, and you have \
 seen none of the lead's reasoning: judge what is recorded. The request carries the \
-section "{section}" of the review guidance (the topic {topic}): review the study as it says.
+section "{section}" of the review guidance (the topic {topic}) whole: review the study as it \
+says, and do not look it up again.
 
 Decide one of: approve (nothing blocks), revise (the lead can correct it from what the \
 study holds), needs_researcher (it takes an input or a choice only the researcher can \
@@ -208,9 +208,41 @@ _CRITIC_PROMPTS: dict[str, str] = {"pre_spend": PRE_SPEND_CRITIC_PROMPT,
 
 _SETUP = """{question}
 
-Prepare the study up to its mandate proposal and book nothing. Use skill_lookup to discover
-the applicable workflow and read its guidance. An independent critic reviews the proposal
-before the researcher approves it."""
+Prepare the study up to its mandate proposal and book nothing:
+
+1. Choose the guided design below that answers the question. Where it names a guide, read it.
+{designs}
+2. Get the system's files: those supplied, or the ones you build. A topology finds the files
+   it includes and its force field by itself.
+3. protocol_write with system_files (each {{"path", "kind": "structure" or "topology"}}),
+   hamiltonian ({{"mm": <method id>}} for a classical system), stages (each with a short
+   `name` you give it), observables and workflow={{"kind": <the design's>, "design": {{its
+   fields}}}}. A design refers to a stage by that `name`.
+4. mandate_write with the question and a ceiling in core-hours, until it returns ready.
+5. End the turn with the stages and their cost.
+
+An independent critic reviews the proposal before the researcher approves it."""
+
+
+def _designs() -> str:
+    """The guided designs a protocol may state, one line each: the kind, and its guide or
+    else the fields of its design."""
+    rows = []
+    for kind in workflow_entries():
+        held = workflow(kind)
+        if held.design is None:
+            continue
+        schema = held.design.json_schema()
+        says = "; ".join((held.guide or "").splitlines()) or (
+            " ".join(schema.get("description", "").split())
+            + " It has no guide; its design fields: " + ", ".join(schema.get("properties", {})))
+        rows.append(f"   - {kind}: {says}")
+    return "\n".join(rows) or "   - none is installed"
+
+
+def _setup(question: str) -> str:
+    return _SETUP.format(question=question, designs=_designs())
+
 
 _SYNTHESIZE = """Use the recorded execution digest and the applicable guides below. {first}
 If a declared follow-up is needed, record its trigger evidence and protocol and end this turn
@@ -650,6 +682,8 @@ def review_request(ctx: ToolContext, snapshot: dict, *, prompt: str, images: boo
     if shown:
         prompt += ("\n\nShown with this message, in this order, the figures "
                    + ", ".join(part.path for part in shown))
+    prompt += (f"\n\nThis review has {model_calls} model calls, the answer with your decision "
+               "among them: read what decides it, then answer.")
     return assignment(ctx, "critic", checkpoint, _CRITIC_PROMPTS[checkpoint], prompt,
                       round=round, review_digest=snapshot["digest"], attachments=tuple(shown),
                       mandate_digest=snapshot["evidence"]["mandate_digest"] or None,
@@ -1320,7 +1354,7 @@ class Conductor:
         session = {"phase": next((e["phase"] for e in reversed(events)
                                   if e.get("kind") == SESSION_EVENT), "setup"),
                    "wake": recorded}
-        instructions = workflow_system_prompt()
+        instructions = role_instructions("lead")
         if self.start_lead:
             self.start_lead(instructions, fresh=False)
         execution_approval = None
@@ -1369,7 +1403,7 @@ class Conductor:
                 return None
             position = ""
             if wake or session["wake"] or phase != session["phase"]:
-                instructions = workflow_system_prompt()
+                instructions = role_instructions("lead")
                 if self.start_lead:
                     self.start_lead(instructions, fresh=True)
                 recorded = transcript.events()
@@ -1462,7 +1496,7 @@ class Conductor:
         elif not resume:
             phase("setup")
             if not until_answered(lambda: situation(self.ctx, PURPOSES["setup"])
-                                  + _SETUP.format(question=question), "setup"):
+                                  + _setup(question), "setup"):
                 return self._closed(result)
         if self.ctx.workspace is None:
             return self._closed(result)
@@ -1537,8 +1571,9 @@ class Conductor:
             e.get("checkpoint") == "pre_spend" and e.get("kind") == REVIEW_EVENT for e in events)
         if (not passed("pre_spend", proposal) and not carried and not self._waived(proposal)
                 and not self._reviewed("pre_spend", question, lambda issues: until_answered(
-                    lambda: situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n"
-                    + issues, "setup", revision=True), result, transcript)):
+                    lambda: situation(self.ctx, PURPOSES["revise"])
+                    + (result.guide if result.guided else _setup(question)) + "\n" + issues,
+                    "setup", revision=True), result, transcript)):
             return self._closed(result)
         proposal = snapshot("pre_spend")
         if not proposal["approval"]:
@@ -1739,7 +1774,7 @@ class Conductor:
                     blocked(f"The operator's {limit} allowance for {work.stage} is exhausted.")
                     return False
                 request = assignment(
-                    self.ctx, "operator", "running", default_system_prompt(), "",
+                    self.ctx, "operator", "running", role_instructions("operator"), "",
                     session_tokens=token_budget, study_tokens=left, model_calls=turns_left,
                     stage=work.stage, submission=submission, mandate_digest=approval)
                 request = replace(request, assignment_id=f"operator-{request.assignment_id}")

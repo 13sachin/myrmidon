@@ -366,6 +366,32 @@ def test_catalogue_defers_only_fields_that_save_space():
                                         "nested": [["A"]]})
 
 
+def test_a_tool_in_outline_states_every_field_a_call_may_give(ctx):
+    engines = {name: ctx.engines["gromacs"] for spec in REGISTRY.specs() for name in spec.requires}
+    offered = {s["function"]["name"]: s["function"]
+               for s in tool_schemas(REGISTRY, engines, ALL)}
+    whole = {s["function"]["name"]: s["function"] for s in _catalogue(offered)}
+    outlined = {s["function"]["name"]: s["function"] for s in _catalogue(offered, offered)}
+    assert outlined.keys() == offered.keys()
+    assert outlined["catalog_lookup"] == whole["catalog_lookup"]
+    shorter = [name for name in offered if outlined[name] != whole[name]]
+    assert "system_build" in shorter
+    for name in shorter:
+        full, brief = offered[name]["parameters"], outlined[name]["parameters"]
+        assert len(json.dumps(outlined[name])) < len(json.dumps(whole[name]))
+        assert outlined[name]["description"].startswith(offered[name]["description"])
+        Draft202012Validator.check_schema(brief)
+        assert brief["properties"].keys() == full["properties"].keys()
+        assert brief.get("required") == full.get("required")
+        definitions = full.get("$defs", {})
+        call = {k: _example(field, definitions) for k, field in full["properties"].items()}
+        for k, value in call.items():  # null leaves a field unset, as omitting it does
+            assert value is None or Draft202012Validator(brief["properties"][k]).is_valid(value)
+    # without the lookup that explains them, no tool is given in outline
+    alone = {"system_build": offered["system_build"]}
+    assert _catalogue(alone, alone) == _catalogue(alone)
+
+
 @pytest.mark.parametrize("profile", [ALL, *profiles()])
 def test_catalogue_preserves_call_signatures(ctx, profile):
     # Include tools gated on optional engines even when the fixture lacks a renderer.
